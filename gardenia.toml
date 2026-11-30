@@ -1,4 +1,6 @@
 # Tracked repository profile managed by gardenia.
+tools = ["agrein", "agroute", "agcoord"]
+
 [params.gardenia]
 changelog = true
 docs_exemption = true

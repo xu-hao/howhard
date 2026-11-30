@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Declare repository integrations with Gardenia’s unified `tools` list and refresh
+  the generated contributor guardrails (#170).
+
 - Ship the project instructions for both skills as one short block in the root
   `AGENTS.snippet.md` (#164). It replaces the two longer blocks in the
   [installation guide](https://github.com/xu-hao/howhard/blob/main/docs/skills.md),
