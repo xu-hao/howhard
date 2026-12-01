@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.0.1 — 2026-12-01
 
 - Declare repository integrations with Gardenia’s unified `tools` list and refresh
   the generated contributor guardrails (#170).
