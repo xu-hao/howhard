@@ -10,11 +10,11 @@ Run these commands from the project where you want to use howhard:
 ```sh
 python3 -m venv .venv-howhard
 . .venv-howhard/bin/activate
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v6.0.0"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v6.0.1"
 howhard --version
 ```
 
-Expect `howhard 6.0.0`. This installs the tagged source release; it does not require a
+Expect `howhard 6.0.1`. This installs the tagged source release; it does not require a
 PyPI publication, and earlier PyPI distributions use an older protocol. An existing
 store keeps working after the upgrade: read the
 [6.0.0 upgrade notes](changelog.md) first.
