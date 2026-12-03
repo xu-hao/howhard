@@ -192,8 +192,10 @@ def test_the_prototype_stores_the_stated_values_and_a_repeat_task_reuses_them_wi
     ("reversal", "reversal flags do not follow"),
     ("refilter", "invalid re-filter count"),
     ("worlds", "prior probabilities do not match the filter"),
-    ("posterior", "with no evidence each cell's probabilities are its prior"),
+    ("posterior", "probabilities do not follow from the prior and the observations"),
     ("lower", "the order must cover every cell once and contain the band"),
+    ("evidence", "invalid precedent count"),
+    ("huge-prior", "expected a finite number"),
 ])
 def test_a_stated_receipt_whose_numbers_do_not_follow_is_refused_on_load(tmp_path, tamper, message):
     engine = Engine(directory=tmp_path)
@@ -219,6 +221,10 @@ def test_a_stated_receipt_whose_numbers_do_not_follow_is_refused_on_load(tmp_pat
         cap["cells"][0]["P_clear"] = cap["cells"][0]["P_timely"] = .06
     elif tamper == "lower":
         cap["lower"] = [cap["lower"]]
+    elif tamper == "evidence":
+        cap["evidence"] = None
+    elif tamper == "huge-prior":
+        cap["cells"][0]["prior"] = 10 ** 400
     else:
         first = cap["cells"][0]["key"]
         cap["worlds"]["filter:llm"][first] = .65
@@ -234,6 +240,14 @@ def test_expert_weights_that_round_past_one_still_give_a_probability():
     weights = {e["key"]: e["weight"] for e in experts}
     assert math.fsum(weights.values()) > 1  # The rounding this guards against.
     assert mixture({"filter:llm": {"cell:k": 1.}, "filter:memory:m:1": {"cell:k": 1.}}, weights) == {"cell:k": 1.}
+
+
+def test_experts_that_agree_give_their_value_exactly():
+    from howhard.capability import mixture
+    worlds = {"filter:llm": {"cell:k": .9}, "filter:memory:m:1": {"cell:k": .9}, "filter:memory:m:2": {"cell:k": .9}}
+    weights = {"filter:llm": 2 / 3, "filter:memory:m:1": 1 / 6, "filter:memory:m:2": 1 / 6}
+    assert math.fsum(weights[e] * worlds[e]["cell:k"] for e in worlds) < .9  # The rounding this guards against.
+    assert mixture(worlds, weights) == {"cell:k": .9}
 
 
 def test_runs_that_carry_no_threshold_evidence_leave_the_stated_values_and_the_band(tmp_path):
@@ -326,3 +340,64 @@ def test_a_band_cut_to_the_budget_feeds_the_core_reserved_slots_and_widening_acr
     decision = engine.decide(pending["request_id"], excluded, seed=7)
     receipt = load(engine.config, decision["decision_id"])
     assert receipt["capability"]["widening"] == [] and receipt["capability"]["widening_stop"] == "forecast-budget"
+
+
+def test_a_tie_at_the_best_value_below_the_minimum_is_a_single_cell_band_even_with_no_gain_margin(tmp_path):
+    path = tmp_path / "howhard.toml"
+    path.write_text('[capability]\noverpowered_gain_margin = 0.0\n[task_types]\ntask = "standard"\n')
+    engine = Engine(path)
+    receipt = decide(engine, ladder(3), lambda request: by_value(request, [.1, .3, .3]))
+    cap = receipt["capability"]
+    assert cap["band"] == [next(c["key"] for c in cap["cells"] if c["model"] == "fixture/model-001")]
+
+
+def test_a_receipt_whose_stored_prior_hides_a_changed_statement_is_refused(tmp_path):
+    engine = Engine(directory=tmp_path)
+    cells = candidates(("fixture/a", "high"), ("fixture/a", "xhigh"), ("fixture/b", "high"))
+
+    def tied(request):
+        key = keys_by_option(request)
+        return {key["fixture/a", "high"]: .6, key["fixture/a", "xhigh"]: .6, key["fixture/b", "high"]: .95}
+
+    receipt = decide(engine, cells, tied)
+    cap = receipt["capability"]
+    high = next(c["key"] for c in cap["cells"] if c["effort"] == "high" and c["model"] == "fixture/a")
+    # A rise this small hides within the stored prior's tolerance, but it makes a/xhigh a reversal sorted first.
+    cap["baseline"]["P_clear"][high] = cap["worlds"]["filter:llm"][high] = .60000000001
+    with pytest.raises(HowHardError, match="decision.capability"):
+        load(engine.config, receipt)
+
+
+def evidence_receipt(tmp_path):
+    """A receipt over an eight-cell ladder whose second decision counts one clean run of model-005."""
+    from test_capability_filter import SimilarityDouble
+    engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
+    decide(engine, ladder(8), lambda request: by_value(request, [.05, .05, .2, .45, .55, .7, .85, .95]))
+    engine.observe("task", "fixture/model-005", "high", "clean", native=True, task_text="Repair rollback", id="run-1")
+    pending = engine.prepare("task", "Repair rollback", native_candidates=ladder(8))
+    pending = engine.decide(pending["request_id"], {"memory_filters": [], "reason": "Stored stated values"}, seed=7)
+    while "decision_id" not in pending:
+        pending = engine.decide(pending["request_id"], forecasts(pending["baseline_request"]), seed=7)
+    receipt = load(engine.config, pending["decision_id"])
+    assert [r["weight"] > 0 for r in receipt["capability"]["evidence"]] == [True]
+    return engine, receipt
+
+
+@pytest.mark.parametrize("tamper", ["weakest-posterior", "tied-order", "evidence-row"])
+def test_a_receipt_with_evidence_whose_order_or_posterior_does_not_follow_is_refused(tmp_path, tamper):
+    engine, receipt = evidence_receipt(tmp_path)
+    cap = receipt["capability"]
+    rows = cap["cells"]
+    if tamper == "weakest-posterior":
+        # The second weakest cell is not forecast and far below the band, and raising it keeps the order
+        # monotone (the weakest is tied with it): only recomputing the posterior sees this.
+        rows[1]["P_clear"] += 1e-4
+    elif tamper == "tied-order":
+        # The two cells stated at 0.05 trade places, each keeping its position's probabilities.
+        cap["order"][0], cap["order"][1] = cap["order"][1], cap["order"][0]
+        rows[0], rows[1] = ({**rows[1], **{k: rows[0][k] for k in ("position", "P_clear", "P_timely")}},
+                            {**rows[0], **{k: rows[1][k] for k in ("position", "P_clear", "P_timely")}})
+    else:
+        del cap["evidence"][0]["weight"]
+    with pytest.raises(HowHardError, match="decision.capability|capability evidence"):
+        load(engine.config, receipt)

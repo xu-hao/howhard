@@ -24,7 +24,6 @@ RANGE_Z = 1.96
 # A merged spread at or below this is rounding in the average, not disagreement: it reads as no spread.
 SPREAD_FLOOR = 1e-9
 OVERRUN_GRACE_RATIO = 1.5
-STAGE1_MIN_CAP_WEIGHT = 0.5
 # A stored Stage 1 prior is the value a stated filter gave; earlier builds stored values derived
 # from list position, under these fields, which are not read.
 STATED_SOURCE = "stated"
@@ -1245,23 +1244,19 @@ def prepare_stage1(reader, bundle):
             db.close()
 
     # A cell is covered by the values its matched prototypes stored from a stated filter,
-    # averaged by match weight, or, with none, by its recorded runs' clean rate. Values a
-    # build before stated filters derived from list position are not read.
+    # averaged by match weight. Its recorded runs are evidence for the posterior, not a stated
+    # value, so a cell with runs and no stored value is asked about. Values a build before
+    # stated filters derived from list position are not read.
     covered = {}
     covered_priors = {}
     for cell in payload["cells"]:
         pair = (cell["model"], cell["effort"])
-        cap_w = 0.0
-        cap_clean = 0.0
         prior_w = 0.0
         prior_clear_sum = 0.0
         for proto, _, w in hits:
             entry = cells_by_proto.get(proto["prototype_id"], {}).get(pair)
             if entry is None:
                 continue
-            st = entry["stats"]
-            cap_w += w * float(st.get("capability_weight", 0.0))
-            cap_clean += w * float(st.get("capability_clean", 0.0))
             pr = entry["prior"]
             if isinstance(pr, dict) and pr.get("source") == STATED_SOURCE and "P_clear" in pr:
                 prior_w += w
@@ -1269,8 +1264,6 @@ def prepare_stage1(reader, bundle):
 
         if prior_w > 0:
             covered[cell["key"]] = covered_priors[cell["key"]] = prior_clear_sum / prior_w
-        elif cap_w >= STAGE1_MIN_CAP_WEIGHT:
-            covered[cell["key"]] = (cap_clean + 0.88) / (cap_w + 1.0)
 
     bundle["prototype_state"] = {
         "mode": "hit",

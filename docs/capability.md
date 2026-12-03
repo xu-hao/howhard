@@ -243,8 +243,8 @@ prototypes in `payloads.sqlite3` and returns `stage=filter` with the full valida
 inventory, the memory reader `request`, and either a clean `baseline_request` (when at
 least one inventory cell lacks prototype Stage-1 coverage, conditioned on the
 prototype's synthesized representative task and context) or `baseline_request: null`
-(when every inventory cell already has a stored stated value or
-`capability_weight >= 0.5` on matched prototypes, pre-populating `no_memory_filter`).
+(when every inventory cell already has a stored stated value on matched prototypes,
+pre-populating `no_memory_filter`).
 When `baseline_request` is non-null, the independent response is:
 
 ```json
@@ -255,11 +255,11 @@ The actual keys come from the request; every key gets exactly one probability in
 [0, 1]. A prototype stores the stated value of each cell it was asked about, with
 `source: "stated"`. On a partial prototype hit where new unseen models join
 already-covered models, previously covered cells take their stored values, averaged by
-match weight, while unseen cells take the new filter's values. A cell covered only by
-its runs takes the new filter's value too: the filter is asked anyway, and those runs
-already enter the posterior as evidence. A fully covered request
-pre-populates `no_memory_filter` with the stored values; a cell with no stored value but
-`capability_weight >= 0.5` takes its runs' clean rate, `(clean + 0.88) / (weight + 1)`.
+match weight, while unseen cells take the new filter's values. A cell with recorded runs
+but no stored value is not covered: its runs are evidence that the posterior counts, not
+a stated value, so the filter is asked about it like an unseen cell. A fully covered
+request pre-populates `no_memory_filter` with the stored values. (Earlier builds also
+covered such a cell with its runs' clean rate, which then counted those runs twice.)
 Values that builds before stated filters derived from list position are not read; the
 next filter for that cell replaces them. When `baseline_request` is `null`, omit
 `filter` (or pass the unchanged `no_memory_filter`) and submit `{memory_filters,
@@ -393,8 +393,10 @@ memory adjustment are stated `{P_clear: {key: probability}}` maps, and `worlds` 
 values each expert gave, with stored prototype values in place of the filter's own for
 the cells listed in `prior_sources`. Each cell also stores `prior`, its values averaged
 by the experts' weights, and `reversal`. On load the worlds, each cell's `prior` and
-`reversal`, the order (when there is no evidence) and the band, cut to the budget, are
-recomputed and must match. Decision v11 receipts written by earlier builds carry
+`reversal`, the learned order, both posteriors (from the prior and the stored
+observations) and the band, cut to the budget, are recomputed and must match; v6 and older
+blocks do not recompute the order or the posteriors. Decision v11 receipts written by
+earlier builds carry
 `howhard-capability-v6` blocks and still load: their filters are an order with two cut
 points, their prior follows `prior_cdf`, and mixed seen and unseen `prior_sources` are
 projected monotone along the order.

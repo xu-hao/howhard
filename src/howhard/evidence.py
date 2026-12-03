@@ -133,8 +133,8 @@ def collect(engine, payload, proto_state, receipts=None):
 
 def close(actual, expected):
     """Whether a stored number equals its recomputed value."""
-    return (type(actual) in (int, float) and math.isfinite(actual)
-            and abs(actual - expected) <= TOLERANCE * max(1.0, abs(expected)))
+    from .validation import finite
+    return finite(actual) and abs(actual - expected) <= TOLERANCE * max(1.0, abs(expected))
 
 
 def validate(state, *, where="decision.semantic.evidence_candidates"):

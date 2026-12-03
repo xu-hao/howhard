@@ -398,20 +398,26 @@ def _posterior(order, cdf, obs, policy, *, targets=None):
     return dict(zip(order, cumulative.tolist())), normalizer
 
 
-def _upper_cut(learned_order, probabilities, lo, policy, *, margin=None):
+def _upper_cut(learned_order, probabilities, lo, policy, *, margin=None, stated=False):
+    """The first cell from the anchor whose gain to the strongest is below the margin.
+
+    For a stated band a cell at the best value also qualifies, since no cell gains on it, so a
+    margin of 0 does not run the band on through cells tied at the best value.
+    """
     n = len(learned_order)
     margin = policy["overpowered_gain_margin"] if margin is None else margin
     best = probabilities[learned_order[-1]]
     reliable = next((i for i in range(lo, n) if probabilities[learned_order[i]] >= policy["reliability_probability"]), None)
     anchor = lo if reliable is None else reliable
-    return next((i for i in range(anchor, n) if best - probabilities[learned_order[i]] < margin), n - 1)
+    return next((i for i in range(anchor, n) if best - probabilities[learned_order[i]] < margin
+                 or (stated and probabilities[learned_order[i]] >= best)), n - 1)
 
 
-def _forecast_band(order, clear, timely, policy, *, independent_prior=None, share=None, refuse=True):
+def _forecast_band(order, clear, timely, policy, *, independent_prior=None, share=None, stated=False):
     """The fit band. ``share`` moves the clearing interval's two edges; the timely interval keeps the configured ones.
 
     An ordinal filter (v6 and older) is refused when no cell reaches the minimum; a stated one
-    (``refuse=False``) keeps its first best cell instead.
+    keeps its first best cell instead, and a cell at the best value ends its interval.
     """
     minimum = policy["min_clear_probability"]
     e, g = (minimum, policy["overpowered_gain_margin"]) if share is None else (share["e"], share["g"])
@@ -419,7 +425,7 @@ def _forecast_band(order, clear, timely, policy, *, independent_prior=None, shar
     if lo_clear is None:
         # No cell reaches the lower edge: start at the first best cell when it reaches the floor.
         best = max(clear[key] for key in order)
-        if best < minimum and refuse:
+        if best < minimum and not stated:
             raise HowHardError("capability filter: no cell reaches the required capability probability; supply a more capable inventory")
         lo_clear = next(i for i, key in enumerate(order) if clear[key] >= best)
     if independent_prior is not None and (share is None or share["d_host"] >= share["d_0"]):
@@ -427,16 +433,16 @@ def _forecast_band(order, clear, timely, policy, *, independent_prior=None, shar
         hi = order.index(independent_prior["upper"])
         return order[lo:hi+1]
 
-    hi_clear = _upper_cut(order, clear, lo_clear, policy, margin=g)
+    hi_clear = _upper_cut(order, clear, lo_clear, policy, margin=g, stated=stated)
 
     lo_timely = next((i for i in range(lo_clear, len(order)) if timely[order[i]] >= minimum), None)
     if lo_timely is None:
         # The timely minimum is unattainable. Retain the first near-best timely
         # option among cells that can clear, for the fine reader's time comparison.
-        hi_timely = _upper_cut(order, timely, lo_clear, policy)
+        hi_timely = _upper_cut(order, timely, lo_clear, policy, stated=stated)
         lo_timely = hi_timely
     else:
-        hi_timely = _upper_cut(order, timely, lo_timely, policy)
+        hi_timely = _upper_cut(order, timely, lo_timely, policy, stated=stated)
 
     hi = max(hi_clear, hi_timely)
     if hi - lo_clear + 1 <= policy["max_forecast_cells"] or lo_timely <= hi_clear + 1:
@@ -448,7 +454,7 @@ def _forecast_band(order, clear, timely, policy, *, independent_prior=None, shar
 
 def stated_band(order, clear, timely, policy, share):
     """The band of a stated filter: the fit band, cut to the budget at its reliable end. Never refused."""
-    band = _forecast_band(order, clear, timely, policy, share=share, refuse=False)
+    band = _forecast_band(order, clear, timely, policy, share=share, stated=True)
     return band[-policy["max_forecast_cells"]:]
 
 
@@ -509,9 +515,19 @@ def stated_worlds(baseline, memory_filters, covered_priors=None):
 
 
 def mixture(worlds, weights):
-    """Each cell's prior: its stated values averaged with the experts' weights."""
-    # Normalized weights can sum to a unit in the last place above 1; a probability cannot.
-    return {k: min(1., max(0., math.fsum(weights[e] * worlds[e][k] for e in worlds))) for k in worlds["filter:llm"]}
+    """Each cell's prior: its stated values averaged with the experts' weights.
+
+    Rounding can carry a weighted sum a unit in the last place outside the values averaged, so
+    experts that agree on 0.9 could give 0.8999999999999999 and move a band edge. The average is
+    held within the range of the values its weighted experts gave, which is within [0, 1].
+    """
+    weighted = [e for e in worlds if weights[e] > 0] or list(worlds)
+    prior = {}
+    for key in worlds["filter:llm"]:
+        values = [worlds[e][key] for e in weighted]
+        total = math.fsum(weights[e] * worlds[e][key] for e in worlds)
+        prior[key] = min(max(values), max(min(values), total))
+    return prior
 
 
 def _core(band, policy):
@@ -870,15 +886,9 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         prior = mixture(state["worlds"], {e["key"]: e["weight"] for e in state["beliefs"]["experts"]})
         if any(not close(c["prior"], prior[c["key"]]) for c in state["cells"]):
             raise HowHardError("decision.capability: a cell's prior is not its stated values averaged by the experts")
-        stored_prior = {c["key"]: c["prior"] for c in state["cells"]}
-        reversed_keys = reversals(stored_prior, cells)
+        reversed_keys = reversals(prior, cells)
         if any(c["reversal"] != (c["key"] in reversed_keys) for c in state["cells"]):
             raise HowHardError("decision.capability: reversal flags do not follow from the stated values")
-        if not any(row["weight"] > 0 for row in state["evidence"]):
-            if state["order"] != stated_order(stored_prior, cells):
-                raise HowHardError("decision.capability: with no evidence the order is the stated values, weakest first")
-            if any(not close(c[field], c["prior"]) for c in state["cells"] for field in ("P_clear", "P_timely")):
-                raise HowHardError("decision.capability: with no evidence each cell's probabilities are its prior")
     # v6 observations are the request's scored candidates; older formats keep their packaged bound.
     has_candidates = host_aware
     max_evidence = (
@@ -938,6 +948,21 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         expected_strengths = _timely_strengths(state["order"], state["evidence"], fallback_seconds=fallback_sec)
         if any(abs(item["timely_strength"] - exp) > 1e-12 for item, exp in zip(state["evidence"], expected_strengths)):
             raise HowHardError("decision.capability: inconsistent timely_strength")
+    if stated:
+        # The order and both posteriors follow from the averaged prior and the validated observations,
+        # as aggregate made them. Older formats are not recomputed.
+        observations = state["evidence"]
+        initial = stated_order(prior, cells)
+        learned = _learn_order(initial, prior, observations, cells, state["policy"]) if observations else initial
+        if state["order"] != learned:
+            raise HowHardError("decision.capability: the order does not follow from the stated values and the observations")
+        along = dict(zip(learned, [prior[k] for k in initial]))
+        clear_now, _ = _posterior(learned, along, observations, state["policy"])
+        timely_now, _ = _posterior(learned, along, observations, state["policy"],
+                                   targets=[item["timely_strength"] for item in observations])
+        if any(not close(c["P_clear"], clear_now[c["key"]]) or not close(c["P_timely"], timely_now[c["key"]])
+               for c in state["cells"]):
+            raise HowHardError("decision.capability: probabilities do not follow from the prior and the observations")
     if has_split_band:
         independent_prior = (
             state["baseline"]

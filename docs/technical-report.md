@@ -591,8 +591,8 @@ A, B and C at positions 1 to 3 give {math}`P_0(H\le1)=0.4`, {math}`P_0(H\le2)=0.
 
 When matched prototypes already store stated probabilities for some cells, those values,
 averaged by match weight, replace the independent judgment's values for those cells; a
-cell with none takes the smoothed clean rate of its runs on the prototypes when they weigh at
-least half a run. When they cover every cell, the stored values stand in for the
+cell with runs but no stored value is asked about, because its runs already count as
+evidence below. When they cover every cell, the stored values stand in for the
 independent judgment. Receipts made before stated probabilities derived each expert's
 values from its order and two cut points; the
 [capability contract](capability.md) keeps that rule for checking them.

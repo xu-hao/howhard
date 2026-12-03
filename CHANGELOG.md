@@ -19,10 +19,14 @@
     `min_clear_probability` gets a band of that cell instead of being refused.
   - Prototypes store each cell's stated value with `source: "stated"`. Values stored by
     earlier builds came from list position; they are not reused, and the next filter for
-    that cell replaces them, so a warm prototype asks for one more filter call.
+    that cell replaces them, so a warm prototype asks for one more filter call. A cell
+    with recorded runs but no stored value is asked about too; its runs count once, as
+    evidence, instead of also setting its prior.
   - New decisions carry `howhard-capability-v7` blocks, still under
     `howhard-decision-v11`; each cell adds `prior` and `reversal`. v11 receipts with
-    `howhard-capability-v6` blocks keep loading, validating and accepting outcomes.
+    `howhard-capability-v6` blocks keep loading, validating and accepting outcomes. On
+    load, a v7 block's order and probabilities are recomputed from its stated values and
+    observations and must match.
     Prepared requests are `howhard-agent-request-v8`; prepare a new request after
     upgrading. The filter answer shape is described in the
     [capability contract](https://github.com/xu-hao/howhard/blob/main/docs/capability.md)
