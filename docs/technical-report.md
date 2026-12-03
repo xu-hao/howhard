@@ -40,8 +40,8 @@ A loud result is a failure that the host catches before acceptance, and a silent
 is one that it accepts with a defect. The forecaster also states that B's loud
 probability lies between 0.10 and 0.35 and its silent probability between 0.04 and 0.16.
 
-The language model first orders the three cells for this task, A weakest, and judges
-B and C capable enough. No run of A's family has been recorded on this kind of task, so
+The language model first states how likely each cell is to finish this task cleanly:
+0.4 for A, 0.7 for B and 0.9 for C, so B and C are capable enough. No run of A's family has been recorded on this kind of task, so
 A still receives a forecast through a slot reserved for unproven families. Selection
 then compares the three cells. Half of A's accepted results are expected to be wrong,
 so A is excluded. B meets the 10% limit with probability 0.70 and is admitted on trial,
@@ -122,8 +122,9 @@ beliefs on the log-odds scale, a logistic-normal family (Aitchison and Shen, 198
 Active time and token counts have log-normal beliefs with the conjugate normal update,
 and the levels of a forecaster's record are estimated by partial pooling across nested
 groups (Gelman et al., 2013). The credit of one run is matched to a log-normal by its
-first two moments (Fenton, 1960), and the mixed capability prior is made monotone by the
-pool-adjacent-violators algorithm (Ayer et al., 1955).
+first two moments (Fenton, 1960). Receipts made before stated capability probabilities
+made their mixed prior monotone with the pool-adjacent-violators algorithm (Ayer et al.,
+1955); a stated prior is monotone by its sort.
 
 ## 3 Problem setup
 
@@ -256,12 +257,12 @@ lists them all.
 | {math}`w_i`, {math}`W`, {math}`W_t` | A run's evidence weight; a sum of evidence weights; the sum over ticket {math}`t` |
 | {math}`\omega_i` | A run's age factor after the per-ticket limit within one statistic |
 | {math}`\delta(c_i,c)` | Relatedness discount: 1, {math}`\delta_{\mathrm{effort}}=0.5`, {math}`\delta_{\mathrm{model}}=0.25` or {math}`\delta_{\mathrm{agent}}=0.25` (`effort_discount`, `model_discount`, `agent_discount`) |
-| {math}`o(c)`, {math}`o_i`, {math}`o_{\mathrm{lo}}`, {math}`o_{\mathrm{hi}}` | Position of a cell in the task's order, 1 for the weakest; position of {math}`c_i`; positions of the lower and upper cut points |
+| {math}`o(c)`, {math}`o_i` | Position of a cell in the task's order, 1 for the weakest; position of {math}`c_i` |
 | {math}`H` | Capability threshold: the lowest position strong enough for the task, from 1 to {math}`\lvert\mathcal{C}\rvert+1` |
 | {math}`P_0` | The prior distribution of {math}`H` |
 | {math}`P_{\mathrm{clear}}`, {math}`P_{\mathrm{timely}}` | Probability that a cell clears the threshold; that it clears it without overrunning its time |
 | {math}`P_{\min}`, {math}`P_{\mathrm{rel}}`, {math}`G_{\max}` | 0.5, 0.9 and 0.05 (`min_clear_probability`, `reliability_probability`, `overpowered_gain_margin`) |
-| {math}`P_{\mathrm{fit}}`, {math}`g_{\mathrm{tail}}` | Prior probability at the lower cut; prior gain above the upper cut |
+| {math}`\pi_k(c)` | The probability expert {math}`k` states that cell {math}`c` finishes the task cleanly |
 | {math}`P_{\mathrm{lo}}`, {math}`G` | Lower edge and upper margin of the clearing interval |
 | {math}`P_{\mathrm{bar}}(f)`, {math}`P_{\mathrm{unproven}}` | The bar a family's cell must reach for a reserved slot; that bar for an unproven family, 0.2 (`unproven_clear_probability`) |
 | {math}`B`, {math}`B_{\mathrm{res}}` | Forecast budget, 12 cells (`max_forecast_cells`); reserved slots, 2 (`reserved_forecast_cells`) |
@@ -298,11 +299,13 @@ capability and one forecasting each kept cell's outcomes and usage, and a host's
 forecasts are stored for reuse.
 
 The *capability judgment* covers the full inventory. A stateless call receives the task,
-the project snapshot and the candidate identities, and it returns an order of every cell
-from weakest to strongest for this task with an inclusive lower and upper cut point,
-which delimit the cells it judges fit. Within one model, known efforts keep their
-natural order. A memory reader can propose up to eight adjusted orders, each grounded in
-a retrieved memory or execution, and each such proposal is a separate expert.
+the project snapshot and the candidate identities, and it states for every cell the
+probability that the cell finishes this task cleanly, without a capability failure.
+These are estimates on the probability scale, not ranks, so outcomes can check them.
+Within one model, more effort usually clears at least as often, but the judgment may
+rate a higher effort below a lower one when the task invites overthinking. A memory
+reader can propose up to eight adjusted sets of probabilities, each grounded in a
+retrieved memory or execution, and each such proposal is a separate expert.
 
 The *fine forecast* covers only the cells that the capability stage keeps, its forecast
 cells. For each it states the probabilities of `clean`, `loud` and `silent`, the active
@@ -566,38 +569,33 @@ do.
 We model the capability a task requires as a latent position {math}`H` in the task's
 order: the cells at positions {math}`o\ge H` are strong enough and the weaker ones are
 not. {math}`H` can take the value {math}`\lvert\mathcal{C}\rvert+1`, which says that no
-supplied cell is strong enough. One expert's cut points define a smoothed prior
-distribution function over {math}`H`:
+supplied cell is strong enough. Each cell's prior probability of clearing is the stated
+probabilities averaged by the experts' support weights:
 
 ```{math}
 :label: prior-cdf
 
-P_0(H\le o)=
-\begin{cases}
-0.8\,P_{\min}\,2^{-(o_{\mathrm{lo}}-1-o)} & o<o_{\mathrm{lo}},\\[2pt]
-P_{\mathrm{fit}}+\bigl(P_{\mathrm{rel}}-P_{\mathrm{fit}}\bigr)\dfrac{o-o_{\mathrm{lo}}}{o_{\mathrm{hi}}-o_{\mathrm{lo}}} & o_{\mathrm{lo}}\le o\le o_{\mathrm{hi}},\\[6pt]
-P_{\mathrm{rel}}+g_{\mathrm{tail}}\dfrac{1-2^{-(o-o_{\mathrm{hi}})}}{1-2^{-(\lvert\mathcal{C}\rvert-o_{\mathrm{hi}})}} & o>o_{\mathrm{hi}},
-\end{cases}
+P_0(c)=\sum_{k}\alpha_k\,\pi_k(c).
 ```
 
-with {math}`P_{\mathrm{fit}}=\max(P_{\min},P_{\mathrm{rel}}-0.2)`,
-{math}`g_{\mathrm{tail}}=\min\bigl((1-P_{\mathrm{rel}})/2,\,G_{\max}/2\bigr)`, and the
-fit cell at {math}`P_{\mathrm{rel}}` when the two cuts coincide. Below the lower cut each
-step toward weaker cells halves the probability, so a long list of weak cells does not
-spread mass across them. Above the upper cut the remaining gain stays below
-{math}`G_{\max}` and is concentrated near the cut. In the running example, with A, B
-and C at positions 1 to 3 and the cuts at B and C, the prior gives
-{math}`P_0(H\le1)=0.4`, {math}`P_0(H\le2)=0.7` and {math}`P_0(H\le3)=0.9`.
+The task's order sorts the cells by {math}`P_0`, weakest first. Equal values put the
+lower known effort of one model first (low, medium, high, xhigh, max, ultra) and then
+follow the inventory, so effort order is a heuristic that decides only ties. Along this
+order {math}`P_0` never decreases, so it is directly the distribution function
+{math}`P_0(H\le o)` of the threshold; no probability comes from a cell's position. A
+cell rated below a lower known effort of its own model is kept where its value puts it
+and marked as a reversal in the receipt, so later runs can confirm or refute the
+overthinking it claims. In the running example the judgment is the only expert, and
+A, B and C at positions 1 to 3 give {math}`P_0(H\le1)=0.4`, {math}`P_0(H\le2)=0.7` and
+{math}`P_0(H\le3)=0.9`.
 
-The experts' orders are combined into one consensus order by their support-weighted
-positions, keeping each model's effort chain in the order the independent judgment gave
-it. Each cell's prior probability is the support-weighted average of the experts'
-{eq}`prior-cdf` at that cell, and the pool-adjacent-violators algorithm projects these
-averages onto a distribution function that is monotone along the consensus order; we
-write {math}`P_0` for the result. When matched prototypes already store priors for some
-cells, the stored probabilities replace the independent judgment's values for those
-cells before the projection, and when they cover every cell, the stored priors stand in
-for the independent judgment.
+When matched prototypes already store stated probabilities for some cells, those values,
+averaged by match weight, replace the independent judgment's values for those cells; a
+cell with runs but no stored value is asked about, because its runs already count as
+evidence below. When they cover every cell, the stored values stand in for the
+independent judgment. Receipts made before stated probabilities derived each expert's
+values from its order and two cut points; the
+[capability contract](capability.md) keeps that rule for checking them.
 
 ### The weighted likelihood update
 
@@ -637,7 +635,7 @@ cause, {math}`\mathrm{sim}=0.8`, recorded 7 days before the request, weighs
 {math}`0.8\times0.75\times0.5\times0.7071=0.2121`.
 
 The order itself can change. A local search swaps the positions of observed cells of
-different models, keeping every effort chain, when the swap raises the marginal
+different models, keeping each model's cells in the order the prior gave them, when the swap raises the marginal
 likelihood of the runs net of a penalty of 0.15 times the normalized distance from the
 initial order. The prior's probabilities stay with the positions, so a cell that moves
 takes the prior of its new position. A cell that has never run keeps its prior
@@ -678,7 +676,8 @@ reaches the lower edge {math}`P_{\mathrm{lo}}`. Its anchor is the first cell fro
 that is *reliable*, with {math}`P_{\mathrm{clear}}\ge P_{\mathrm{rel}}`, or the start
 when no cell is. It ends at the first cell from the anchor whose remaining gain to the
 strongest cell, {math}`P_{\mathrm{clear}}(\text{strongest})-P_{\mathrm{clear}}(c)`, is
-below the upper margin {math}`G`. Both edges follow the caught share:
+below the upper margin {math}`G`, or, for stated probabilities, is zero, so a margin of
+zero still ends it at the first strongest cell. Both edges follow the caught share:
 
 ```{math}
 :label: band-edges
@@ -709,10 +708,10 @@ so {math}`G` shrinks to keep {math}`(1-d)\,G` constant. At {math}`\varepsilon=0.
 With {math}`P_{\mathrm{clear}}` of 0.30, 0.55, 0.72, 0.84, 0.91, 0.955, 0.985 and 0.99
 along the order, the configured edges give cells 2 to 6 and the edges at
 {math}`d=0.524` give cells 4 to 7. If no cell reaches {math}`P_{\mathrm{lo}}`, the band
-starts at the first cell with the highest {math}`P_{\mathrm{clear}}` when that value
-reaches {math}`P_{\min}`, and the request is refused otherwise. With no counted run,
-the independent judgment as the only expert and {math}`d\ge d_0`, the band is exactly
-that judgment's cut points.
+is the first cell with the highest {math}`P_{\mathrm{clear}}`, even below
+{math}`P_{\min}`, rather than the request being refused; reserved slots can still add
+other cells, and admission decides which forecast cell runs. A band longer than the forecast budget {math}`B` keeps its
+{math}`B` strongest cells.
 
 A second interval keeps faster stronger cells within reach. The *timely* probability
 {math}`P_{\mathrm{timely}}` comes from {eq}`posterior` with {math}`z_i` replaced by a
@@ -726,8 +725,8 @@ The timely interval uses the configured {math}`P_{\min}`, {math}`P_{\mathrm{rel}
 clearing interval's start to the later of the two ends. When that span exceeds the
 forecast budget and a gap separates the two intervals, the band is their union, and the
 cells of the gap keep their probabilities as intermediate cells. A band that still
-exceeds the budget prompts one request for a sharper judgment over the same inventory,
-and a second oversized band is refused.
+exceeds the budget keeps its strongest cells, as many as the budget allows; no second
+judgment is requested and nothing is refused.
 
 ### Forecast cells and reserved slots
 

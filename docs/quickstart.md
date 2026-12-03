@@ -77,8 +77,8 @@ your host's project instructions.
 The agent discovers the full host inventory, obtains a task-specific capability prior
 in a fresh context, and learns a fit band from related executions. It obtains fine
 forecasts only for that band in another independent context and consults retrieved
-experience before selecting a worker. Explicit re-filter/widening requests preserve
-the inventory; no cells are silently dropped. It creates temporary protocol inputs and calls
+experience before selecting a worker. Widening requests preserve the inventory; no
+cells are silently dropped. It creates temporary protocol inputs and calls
 the backend directly. You do not need to configure model-family mappings or tune
 parameters. If an independent forecast or required execution control is unavailable,
 the agent reports the limitation instead of inventing a selection.

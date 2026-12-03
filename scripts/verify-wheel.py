@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix="howhard-wheel-") as directory:
     assert prepared["stage"] == "filter"
     order = [c["key"] for c in prepared["baseline_request"]["cells"]]
     filter_response = root / "filter.json"
-    filter_response.write_text(json.dumps({"filter": {"order": order, "lower": order[0], "upper": order[-1]},
+    filter_response.write_text(json.dumps({"filter": {"P_clear": {key: .9 for key in order}},
                                             "memory_filters": [], "reason": "installed synthetic filter fixture"}))
     prepared = json.loads(subprocess.check_output([str(command), "decide", prepared["request_id"], "--file", str(filter_response), "--json"], cwd=root, env=environment, text=True))
     assert prepared["stage"] == "forecast"

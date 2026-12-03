@@ -75,7 +75,7 @@ def test_every_frozen_label_appears_in_the_reference_and_equals_the_code():
     # A v11 receipt pairs its semantic state and reader prompt with its decision format.
     assert semantic.RECEIPT_SEMANTICS[context.DECISION_FORMAT] == (packaged["format"], packaged["prompt_version"])
     assert (context.DECISION_FORMAT, semantic.INTERVAL_KIND, capability.FORMAT, engine_module.REQUEST_FORMAT) == (
-        "howhard-decision-v11", "log-odds-grid", "howhard-capability-v6", "howhard-agent-request-v7")
+        "howhard-decision-v11", "log-odds-grid", "howhard-capability-v7", "howhard-agent-request-v8")
 
 
 # --- 2. A v11 receipt of the frozen shape, and earlier shapes -------------------------------

@@ -8,6 +8,7 @@ import sqlite3
 import numpy as np
 import pytest
 
+from stated_filters import from_ordinal
 from howhard import Engine, RetrievalPipeline
 from howhard.cli import main
 from howhard.decisions import load
@@ -33,12 +34,9 @@ class SpyLLM:
                 levels = {e: i for i, e in enumerate(("low", "medium", "high", "xhigh", "max", "ultra"))}
                 cells = sorted(request["cells"], key=lambda c: (c["model"], levels.get(c["effort"], 99)))
                 order = [c["key"] for c in cells]
+                upper = order[min(len(order), request["filter_policy"]["max_forecast_cells"]) - 1]
                 return {
-                    "filter": {
-                        "order": order,
-                        "lower": order[0],
-                        "upper": order[min(len(order), request["filter_policy"]["max_forecast_cells"]) - 1],
-                    },
+                    "filter": from_ordinal(order, order[0], upper, request["filter_policy"]),
                     "reason": "Spy capability baseline",
                 }
             return {"memory_filters": [], "reason": "Spy capability memory"}
@@ -174,7 +172,7 @@ def test_cold_start_synthesizes_representative_prototype_and_warm_route_runs_pro
     assert first["format"] == "howhard-decision-v11" if "format" in first else True
     receipt = load(engine.config, first["decision_id"])
     assert receipt["format"] == "howhard-decision-v11"
-    assert receipt["capability"]["format"] == "howhard-capability-v6"
+    assert receipt["capability"]["format"] == "howhard-capability-v7"
     assert receipt["semantic"]["format"] == "howhard-semantic-v8"
     assert len(spy.calls) == 2
     assert all("#123" not in c["context"]["task_text"] for c in spy.calls)
@@ -531,9 +529,9 @@ def test_historical_outcomes_jsonl_backfill_synthesizes_stage_one_and_asks_the_f
     candidates = [{"model": "claude-sonnet-5-5", "effort": "high", "usd_per_mtok": 0.4}]
     picked = engine.pick("Y", "Repair rollback unit helper check", native_candidates=candidates, seed=9)
     assert picked["chosen"]["model"] == "claude-sonnet-5-5"
-    # The backfilled runs give the Stage 1 order with no call. The Stage 2 forecast is never built
-    # from them: the forecaster is asked for it once.
-    assert [c["kind"] for c in spy.calls if c.get("phase") == "baseline"] == ["predict"]
+    # The backfilled runs are evidence, not stated values: the filter is asked once for Stage 1. The
+    # Stage 2 forecast is never built from them either: the forecaster is asked for it once.
+    assert [c["kind"] for c in spy.calls if c.get("phase") == "baseline"] == ["filter", "predict"]
     (row,) = picked["semantic"]["worlds"]["llm"]
     assert (row["clean"], row["loud"], row["silent"], row["tokens"], row["seconds"]) == (0.92, 0.06, 0.02, 10000, 120)
     assert picked["semantic"]["stored_forecasts"] == []

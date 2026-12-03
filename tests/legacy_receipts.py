@@ -25,7 +25,7 @@ import shutil
 import numpy as np
 
 from howhard.accounting import CATEGORIES, price
-from howhard.capability import prior_cdf
+from howhard.capability import _pav_along, prior_cdf
 from howhard.semantic import OUTCOMES, panel_lookup
 from howhard.success import (
     MAX_DURATION_LOG_SD,
@@ -189,6 +189,47 @@ def legacy_capability_prior(flt, policy, *, linear_tail=False):
     return dict(zip(order, before + fit + after))
 
 
+def ordinal_of(stated, policy):
+    """An ordinal filter for these stated values: their order, cut where they reach the two edges.
+
+    For values made by ``prior_cdf`` (the ``stated_filters.from_ordinal`` fixtures) this is the
+    ordinal filter they came from. Other values, such as a prototype's clean rate, have no
+    ordinal source; the cut points are then where the values reach the edges.
+    """
+    order = sorted(stated, key=stated.get)
+    minimum, reliable = policy["min_clear_probability"], policy["reliability_probability"]
+    lower = next((k for k in order if stated[k] >= minimum), order[-1])
+    upper = next((k for k in order[order.index(lower):] if stated[k] >= reliable - 1e-12), order[-1])
+    return {"order": order, "lower": lower, "upper": upper}
+
+
+def to_capability_v6(receipt):
+    """The receipt with a v6 capability block: an order with two cut points in place of stated values.
+
+    Each expert's world becomes the prior v6 derives from its ordinal filter, with stored
+    prototype priors projected monotone along the order. Loading checks worlds against the
+    filters and the band against the stored probabilities; it does not recompute the posterior,
+    so the cells keep their stored probabilities.
+    """
+    receipt = deepcopy(receipt)
+    cap = receipt["capability"]
+    if cap["format"] != "howhard-capability-v7":
+        return receipt
+    policy = cap["policy"]
+    cap["format"] = "howhard-capability-v6"
+    cap["baseline"] = ordinal_of(cap["baseline"]["P_clear"], policy)
+    world = prior_cdf(cap["baseline"], policy)
+    if "prior_sources" in cap:
+        world = _pav_along(cap["baseline"]["order"], {**world, **cap["prior_sources"]})
+    cap["worlds"]["filter:llm"] = world
+    for item in cap["memory_filters"]:
+        item["filter"] = ordinal_of(item["filter"]["P_clear"], policy)
+        cap["worlds"][f"filter:memory:{item['id']}:{item['version']}"] = prior_cdf(item["filter"], policy)
+    for cell in cap["cells"]:
+        del cell["prior"], cell["reversal"]
+    return receipt
+
+
 def restore_cap(receipt):
     """The cap before admission tiers: met when some admissible cell has enough credit, else no draw."""
     sem, selection = receipt["semantic"], receipt["selection"]
@@ -210,7 +251,7 @@ def restore_cap(receipt):
 
 def to_v10(receipt, on_cap_unmet="flag-review"):
     """A v10 receipt: no host name, agent labels, ranges on active time or token kinds, tiers or beliefs."""
-    receipt = deepcopy(receipt)
+    receipt = to_capability_v6(receipt)
     if receipt["format"] != "howhard-decision-v11":
         return receipt
     # A v10 outcome observation counted for its own forecast cell only, at its weight after the

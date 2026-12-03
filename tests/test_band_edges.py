@@ -426,14 +426,14 @@ def test_band_cells_beyond_the_core_compete_for_the_slots_as_families_with_no_co
     assert len(receipt["semantic"]["worlds"]["llm"]) == 4
 
 
-def test_a_band_longer_than_the_budget_still_gets_one_refilter_and_then_fails(tmp_path):
+def test_a_band_longer_than_the_budget_keeps_its_strongest_cells_without_a_refilter(tmp_path):
     engine = configured(tmp_path, "max_forecast_cells = 4")
     pending = engine.prepare("task", "Repair rollback", native_candidates=inventory(8))
-    wide = filtering(pending["baseline_request"], 1, 6)
-    retry = engine.decide(pending["request_id"], wide)
-    assert retry["stage"] == "filter" and retry["refilter_round"] == 1
-    with pytest.raises(HowHardError, match="max_forecast_cells.*tighter"):
-        engine.decide(retry["request_id"], wide)
+    result = engine.decide(pending["request_id"], filtering(pending["baseline_request"], 1, 6))
+    assert result["stage"] == "forecast" and result["refilter_round"] == 0
+    order = result["capability"]["order"]
+    # The band runs from position 1 to position 6; the budget of four keeps positions 3 to 6.
+    assert result["capability"]["band"] == order[3:7]
 
 
 # Widening.

@@ -287,9 +287,10 @@ def test_recorded_runs_without_a_stored_forecast_go_to_the_forecaster_once_per_h
         engine.observe("task", "fixture/worker", "high", "clean", native=True, task_text="Tune alpha queue",
                        tokens=8000, active_seconds=45.0, id=f"run-{index}")
 
-    # Stage 1 is still synthesized from the recorded runs; Stage 2 builds nothing from them.
+    # The runs are evidence, not a stated value: Stage 1 asks the filter about the cell, and Stage 2
+    # builds nothing from them.
     first = engine.prepare("task", "Tune alpha queue", native_candidates=WORKER, host="host-one")
-    assert first["stage"] == "filter" and first["baseline_request"] is None
+    assert first["stage"] == "filter" and first["baseline_request"] is not None
     pending = forecast_request(engine, first)
     asked = pending["baseline_request"]
     assert asked is not None and [c["model"] for c in asked["cells"]] == ["fixture/worker"]
@@ -316,8 +317,9 @@ def test_explicit_backend_is_asked_for_a_cell_with_runs_and_no_stored_forecast(t
                        tokens=8000, active_seconds=45.0, id=f"run-{index}")
     spy.calls.clear()
     result = engine.pick("task", "Repair rollback", native_candidates=WORKER, seed=3)
-    # Stage 1 is synthesized from the runs; the forecaster is asked for the Stage 2 row.
-    assert [c["kind"] for c in spy.calls if c.get("phase") == "baseline"] == ["predict"]
+    # The runs are evidence, not a stated value: the filter states the cell's value, and the forecaster
+    # is asked for the Stage 2 row.
+    assert [c["kind"] for c in spy.calls if c.get("phase") == "baseline"] == ["filter", "predict"]
     (row,) = result["semantic"]["worlds"]["llm"]
     assert (row["clean"], row["loud"], row["silent"], row["tokens"], row["seconds"]) == (0.92, 0.06, 0.02, 10000, 120)
     spy.calls.clear()
@@ -527,7 +529,8 @@ def test_stage_one_filter_is_the_same_when_every_run_and_forecast_is_the_unnamed
     cells = [{"model": model, "effort": effort, "usd_per_mtok": price}
              for model, price in (("fixture/small", 0.4), ("fixture/large", 1.2)) for effort in ("low", "high")]
     engine = Engine(directory=tmp_path, llm=SpyLLM(), retrieval=TopicSimilarityDouble())
-    engine.pick("task", "Repair rollback boundary", native_candidates=cells, seed=7)
+    first = engine.pick("task", "Repair rollback boundary", native_candidates=cells, seed=7)
+    stated_first = {(c["model"], c["effort"]): c["prior"] for c in load(engine.config, first["decision_id"])["capability"]["cells"]}
     runs = [("fixture/small", "low", "loud"), ("fixture/small", "low", "clean"), ("fixture/small", "high", "clean"),
             ("fixture/large", "low", "clean"), ("fixture/extra", "high", "clean"), ("fixture/extra", "high", "clean"),
             ("fixture/extra", "high", "silent")]
@@ -537,15 +540,14 @@ def test_stage_one_filter_is_the_same_when_every_run_and_forecast_is_the_unnamed
                        id=f"run-{index}", active_seconds=100.0 + 500 * index, tokens=4000, **extra)
     wider = cells + [{"model": "fixture/extra", "effort": "high", "usd_per_mtok": 0.8}]
 
-    pending = engine.prepare("task", "Repair rollback boundary regression", native_candidates=wider)
-    assert pending["stage"] == "filter" and pending["baseline_request"] is None
-    names = {c["key"]: (c["model"], c["effort"]) for c in pending["request"]["cells"]}
-    synthesized = pending["request"]["no_memory_filter"]
-    # The filter this state gave before stored forecasts were kept per host.
-    assert [names[key] for key in synthesized["order"]] == [
-        ("fixture/large", "low"), ("fixture/large", "high"), ("fixture/small", "low"),
-        ("fixture/extra", "high"), ("fixture/small", "high")]
-    assert (names[synthesized["lower"]], names[synthesized["upper"]]) == (("fixture/large", "low"), ("fixture/small", "high"))
+    spy, before = engine.llm, len(engine.llm.calls)
+    result = engine.pick("task", "Repair rollback boundary regression", native_candidates=wider, seed=7)
+    # The new cell has only runs, which are evidence rather than a stated value, so the filter is asked
+    # again; the four cells the first filter rated keep the values it stated for them.
+    assert [c.get("phase") for c in spy.calls[before:] if c["kind"] == "filter"].count("baseline") == 1
+    cap = load(engine.config, result["decision_id"])["capability"]
+    names = {c["key"]: (c["model"], c["effort"]) for c in cap["cells"]}
+    assert {names[key]: value for key, value in cap["prior_sources"].items()} == pytest.approx(stated_first)
 
 
 def cell_stats(engine):

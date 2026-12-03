@@ -295,7 +295,7 @@ def test_forecast_ranges_are_accepted_and_stored_unchanged(tmp_path):
     receipt = load(engine.config, result["decision_id"])
     assert (receipt["format"], receipt["semantic"]["format"], receipt["semantic"]["prompt_version"],
             receipt["capability"]["format"]) == ("howhard-decision-v11", "howhard-semantic-v8",
-                                                 "semantic-reader-v8", "howhard-capability-v6")
+                                                 "semantic-reader-v8", "howhard-capability-v7")
     models = {(c["family"], c["effort"]): c["model"] for c in receipt["selection"]["cells"]}
     stored = receipt["semantic"]["worlds"]["llm"]
     assert len(stored) >= 2
@@ -613,7 +613,7 @@ def test_requests_prepared_before_this_contract_are_not_reused(tmp_path):
     engine = Engine(directory=tmp_path)
     prepared = engine.prepare("task", TASK, native_candidates=[{"model": "fixture/worker", "effort": "high"}])
     value = json.loads(get(engine.config, "requests", prepared["request_id"]))
-    assert value["format"] == "howhard-agent-request-v7" and value["host"] is None
+    assert value["format"] == "howhard-agent-request-v8" and value["host"] is None
     older = {k: v for k, v in value.items() if k != "host"}
     older["format"] = "howhard-agent-request-v6"
     with locked(engine.config):

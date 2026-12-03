@@ -23,8 +23,18 @@ def keys(value, required, optional=(), where="value"):
         raise HowHardError(f"{where}: missing keys {sorted(missing)}; unknown keys {sorted(unknown)}")
 
 
+def finite(value):
+    """Whether ``value`` is an int or float that a float can hold, and not infinite or NaN."""
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # An int beyond the float range.
+        return False
+
+
 def number(value, where, *, positive=False, nonnegative=False):
-    if type(value) not in (int, float) or not math.isfinite(value):
+    if not finite(value):
         raise HowHardError(f"{where}: expected a finite number")
     if positive and value <= 0 or nonnegative and value < 0:
         raise HowHardError(f"{where}: expected a {'positive' if positive else 'non-negative'} number")

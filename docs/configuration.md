@@ -233,8 +233,9 @@ agent_discount = 0.25
 ```
 
 The full inventory has no size bound. If the span of the clearing and timely intervals
-exceeds the forecast budget, the filter uses their union. If the forecast set still
-exceeds the budget, it gets one re-filter round and then a clear error. Widening
+exceeds the forecast budget, the filter uses their union. If that still exceeds the
+budget, the band keeps its `max_forecast_cells` strongest cells, those nearest the
+reliable end; it is never refused. Widening
 forecasts the next stronger cell with no forecast per round, within the same total
 budget.
 

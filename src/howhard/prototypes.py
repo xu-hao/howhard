@@ -24,7 +24,10 @@ RANGE_Z = 1.96
 # A merged spread at or below this is rounding in the average, not disagreement: it reads as no spread.
 SPREAD_FLOOR = 1e-9
 OVERRUN_GRACE_RATIO = 1.5
-STAGE1_MIN_CAP_WEIGHT = 0.5
+# A stored Stage 1 prior is the value a stated filter gave; earlier builds stored values derived
+# from list position, under these fields, which are not read.
+STATED_SOURCE = "stated"
+LEGACY_STAGE1_FIELDS = ("P_clear", "P_timely", "stage1_rank", "stage1_in_band")
 BACKFILL_BATCH_THRESHOLD = 32
 BACKFILL_COSINE_THRESHOLD = 0.82
 SPLIT_MIN_MEMBERS = 12
@@ -1206,91 +1209,9 @@ def match_context(engine, task_type, context):
     return hits, rep
 
 
-def _synthesize_stage1_filter(cells, covered_info, policy):
-    """Synthesize a valid within-model-ordinal filter from materialized prototype Stage 1 priors."""
-    from .capability import EFFORT_ORDER, _forecast_band
-
-    by_model = {}
-    for c in cells:
-        by_model.setdefault(c["model"], []).append(c)
-
-    chains = {}
-    raw_clear = {}
-    raw_timely = {}
-    empirical_only = set()
-    for model, m_cells in by_model.items():
-        ordered = sorted(
-            m_cells,
-            key=lambda c: (
-                EFFORT_ORDER.get(c["effort"], 99),
-                covered_info[c["key"]]["sort_score"],
-                c["effort"],
-            ),
-        )
-        chains[model] = [c["key"] for c in ordered]
-        for c in ordered:
-            info = covered_info[c["key"]]
-            raw_clear[c["key"]] = info["prior_clear"]
-            raw_timely[c["key"]] = info["prior_timely"]
-            if info["empirical_only"]:
-                empirical_only.add(c["key"])
-
-    order = []
-    while any(chains.values()):
-        m = min(
-            (name for name in chains if chains[name]),
-            key=lambda name: (
-                covered_info[chains[name][0]]["sort_score"],
-                raw_clear[chains[name][0]],
-                name,
-            ),
-        )
-        order.append(chains[m].pop(0))
-
-    # Assign neutral fit-band prior CDF across empirical-only or explicitly in-band cells.
-    minimum, reliable = policy["min_clear_probability"], policy["reliability_probability"]
-    fit_lo = max(minimum, reliable - 0.2)
-    in_band_keys = [k for k in order if covered_info[k].get("in_band") or k in empirical_only]
-    if in_band_keys:
-        first_idx = order.index(in_band_keys[0])
-        last_idx = min(order.index(in_band_keys[-1]), first_idx + policy["max_forecast_cells"] - 1)
-        span_len = last_idx - first_idx + 1
-        fit_vals = np.linspace(fit_lo, reliable, span_len).tolist() if span_len > 1 else [reliable]
-        for offset, val in enumerate(fit_vals):
-            k = order[first_idx + offset]
-            raw_clear[k] = val
-            raw_timely[k] = val
-        return {"order": order, "lower": order[first_idx], "upper": order[last_idx]}
-
-    # Project monotone along order via PAV.
-    def pav(values_by_key):
-        blocks = []
-        for k in order:
-            blocks.append(([k], float(values_by_key[k])))
-            while len(blocks) > 1 and blocks[-2][1] > blocks[-1][1]:
-                b, a = blocks.pop(), blocks.pop()
-                merged_val = (len(a[0]) * a[1] + len(b[0]) * b[1]) / (len(a[0]) + len(b[0]))
-                blocks.append((a[0] + b[0], merged_val))
-        return {k: val for grp, val in blocks for k in grp}
-
-    clear = pav(raw_clear)
-    timely = pav({k: min(clear[k], raw_timely[k]) for k in order})
-
-    if max(clear.values()) < minimum:
-        return {"order": order, "lower": order[-1], "upper": order[-1]}
-
-    # A synthesized filter stands in for the reader's prior, so it keeps the configured edges;
-    # the host's caught share moves the edges when the filter is aggregated.
-    band = _forecast_band(order, clear, timely, policy)
-    lo_key = band[0]
-    hi_key = band[min(len(band), policy["max_forecast_cells"]) - 1]
-    if order.index(hi_key) - order.index(lo_key) + 1 > policy["max_forecast_cells"]:
-        hi_key = order[order.index(lo_key) + policy["max_forecast_cells"] - 1]
-    return {"order": order, "lower": lo_key, "upper": hi_key}
-
-
 def prepare_stage1(reader, bundle):
     """Attach prototype match metadata to bundle and pre-materialize Stage 1 when all cells are covered."""
+    from .capability import bounded_mean
     from .payload_store import _connect
 
     payload = bundle["payload"]
@@ -1323,53 +1244,26 @@ def prepare_stage1(reader, bundle):
         if db is not None:
             db.close()
 
-    covered_info = {}
+    # A cell is covered by the values its matched prototypes stored from a stated filter,
+    # averaged by match weight. Its recorded runs are evidence for the posterior, not a stated
+    # value, so a cell with runs and no stored value is asked about. Values a build before
+    # stated filters derived from list position are not read.
+    covered = {}
     covered_priors = {}
     for cell in payload["cells"]:
         pair = (cell["model"], cell["effort"])
-        cap_w = 0.0
-        cap_clean = 0.0
-        prior_w = 0.0
-        prior_clear_sum = 0.0
-        prior_timely_sum = 0.0
-        rank_sum = 0.0
-        in_band_w = 0.0
+        values, weights = [], []
         for proto, _, w in hits:
             entry = cells_by_proto.get(proto["prototype_id"], {}).get(pair)
             if entry is None:
                 continue
-            st = entry["stats"]
-            cap_w += w * float(st.get("capability_weight", 0.0))
-            cap_clean += w * float(st.get("capability_clean", 0.0))
             pr = entry["prior"]
-            if isinstance(pr, dict) and "P_clear" in pr:
-                prior_w += w
-                prior_clear_sum += w * float(pr["P_clear"])
-                prior_timely_sum += w * float(pr.get("P_timely", pr["P_clear"]))
-                rank_sum += w * float(pr.get("stage1_rank", pr["P_clear"]))
-                if pr.get("stage1_in_band"):
-                    in_band_w += w
+            if isinstance(pr, dict) and pr.get("source") == STATED_SOURCE and "P_clear" in pr:
+                values.append(float(pr["P_clear"]))
+                weights.append(w)
 
-        if prior_w > 0:
-            p_clear = prior_clear_sum / prior_w
-            p_timely = min(p_clear, prior_timely_sum / prior_w)
-            in_band = (in_band_w / prior_w) >= 0.5
-            covered_info[cell["key"]] = {
-                "prior_clear": p_clear,
-                "prior_timely": p_timely,
-                "sort_score": (rank_sum / prior_w, p_clear),
-                "empirical_only": False,
-                "in_band": in_band,
-            }
-            covered_priors[cell["key"]] = p_clear
-        elif cap_w >= STAGE1_MIN_CAP_WEIGHT:
-            emp_rate = (cap_clean + 0.88) / (cap_w + 1.0)
-            covered_info[cell["key"]] = {
-                "prior_clear": emp_rate,
-                "prior_timely": emp_rate,
-                "sort_score": (emp_rate, emp_rate),
-                "empirical_only": True,
-            }
+        if sum(weights) > 0:
+            covered[cell["key"]] = covered_priors[cell["key"]] = bounded_mean(values, weights)
 
     bundle["prototype_state"] = {
         "mode": "hit",
@@ -1382,9 +1276,8 @@ def prepare_stage1(reader, bundle):
         "stage1_covered_priors": covered_priors,
     }
 
-    if len(covered_info) == len(payload["cells"]):
-        flt = _synthesize_stage1_filter(payload["cells"], covered_info, payload["filter_policy"])
-        payload["no_memory_filter"] = flt
+    if len(covered) == len(payload["cells"]):
+        payload["no_memory_filter"] = {"P_clear": covered}
         payload["contract"]["filter"] = (
             "Omit this field. The isolated no_memory value is fixed and must not be changed."
         )
@@ -1392,19 +1285,13 @@ def prepare_stage1(reader, bundle):
 
 def record_stage1_baseline(engine, bundle, baseline_filter):
     """Persist newly evaluated Stage 1 cell priors onto the primary/new prototype."""
-    from .capability import prior_cdf
     from .payload_store import _connect
 
     proto_state = bundle.get("prototype_state")
     if not proto_state:
         return
     payload = bundle["payload"]
-    cdf = prior_cdf(baseline_filter, payload["filter_policy"])
-    order = baseline_filter["order"]
-    lo_idx = order.index(baseline_filter["lower"])
-    hi_idx = order.index(baseline_filter["upper"])
-    pos_map = {k: idx for idx, k in enumerate(order)}
-    rank_map = {k: idx / max(1, len(order) - 1) for idx, k in enumerate(order)}
+    stated = baseline_filter["P_clear"]
     already_covered = set(proto_state.get("stage1_covered_priors", {}))
 
     with locked(engine.config, operation="prototype stage1 prior"):
@@ -1436,12 +1323,11 @@ def record_stage1_baseline(engine, bundle, baseline_filter):
                     ).fetchone()
                     prior_obj = json.loads(row[0]) if row and row[0] is not None else {}
                     stats_obj = json.loads(row[1]) if row else empty_stats()
-                    if "P_clear" not in prior_obj:
-                        c_pos = pos_map[cell["key"]]
-                        prior_obj["P_clear"] = float(cdf[cell["key"]])
-                        prior_obj["P_timely"] = float(cdf[cell["key"]])
-                        prior_obj["stage1_rank"] = float(rank_map[cell["key"]])
-                        prior_obj["stage1_in_band"] = bool(lo_idx <= c_pos <= hi_idx)
+                    if prior_obj.get("source") != STATED_SOURCE:
+                        # Replace a value derived from list position by an earlier build; keep stored forecasts.
+                        for field in LEGACY_STAGE1_FIELDS:
+                            prior_obj.pop(field, None)
+                        prior_obj.update(P_clear=float(stated[cell["key"]]), source=STATED_SOURCE)
                     db.execute(
                         "INSERT OR REPLACE INTO prototype_cells VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (

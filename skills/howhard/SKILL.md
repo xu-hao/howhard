@@ -64,9 +64,10 @@ the host's actual tools execute the task.
    mismatch as a reason to report routing unavailable. When `baseline_request` is `null` (matched prototypes already cover every
    cell), skip the isolated baseline call, omit `filter` or `forecasts`, and reason only
    over active memories (`{memory_filters, reason}` or `{memory_forecasts, reason}`).
-   When `baseline_request` is non-null at `stage=filter`, supply a complete task-specific
-   capability order over emitted opaque cell keys and nonempty lower/upper fit cuts plus
-   up to eight cited `memory_filters`. Submit to `decide`, then use its NEW
+   When `baseline_request` is non-null at `stage=filter`, state `P_clear` for every
+   emitted opaque cell key: the probability that the cell finishes this task cleanly, a
+   real estimate rather than a rank (more effort usually helps but can overthink), plus
+   up to eight cited `memory_filters` in the same shape. Submit to `decide`, then use its NEW
    `stage=forecast` request ID: if Stage 2 `baseline_request` is non-null, forecast
    every cell in `baseline_request.cells` (only the forecast cells with no usable stored
    forecast made under this request's `--host`; the other cells reuse their stored
@@ -84,7 +85,7 @@ the host's actual tools execute the task.
    no range on total tokens or cost. Give the range you actually believe rather than
    omitting it or narrowing it to look confident. A forecast never fades out: each of a cell's two outcome
    beliefs starts from it, corrected by your host's record on other tasks, at the weight of about four runs
-   when that record is empty and more as it grows, beside the runs counted for the cell (its own in full, a related cell's at a discount). Handle one explicit re-filter and stronger-only
+   when that record is empty and more as it grows, beside the runs counted for the cell (its own in full, a related cell's at a discount). Handle stronger-only
    widening requests; never truncate an inventory/band or forecast excluded cells.
    The forecast request can hold up to two cells outside the fit band, reserved for a
    model family with no run on this kind of task or for an agent the band leaves out:
