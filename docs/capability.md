@@ -405,9 +405,11 @@ order. Their learned order and both posteriors are recomputed on load too, as th
 computed them: the order starts from each cell's position averaged over the experts'
 orders, without reordering a model's efforts; the prior is the experts' worlds averaged
 along it and pooled to be monotone; and the posterior keeps its mass floor even with no
-observation. Those builds summed with Python's `sum`, which rounds floats differently from
-Python 3.12 on, so cells whose ranks tie exactly could be stored in either order; both
-roundings are tried, and the stored order must follow from one of them. The band and the reserved cells are cut from the recomputed probabilities.
+observation. Those builds summed ranks and priors with Python's `sum`, which rounds floats differently
+from Python 3.12 on: cells whose ranks tie exactly could be stored in either order, and a
+prior a unit in the last place apart can move a band edge. Both roundings are tried, and
+the stored order, both posteriors, the band and the reserved cells must all follow from
+the same one. The band and the reserved cells are cut from the recomputed probabilities.
 Capability v5 and older blocks do not recompute the order or the posteriors.
 
 Both v7 and v6 blocks store observations drawn from the receipt's scored evidence

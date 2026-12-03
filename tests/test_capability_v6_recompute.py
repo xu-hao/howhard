@@ -5,6 +5,7 @@ by its ``make_fixture.py``). An edit that keeps every stored number monotone and
 unchanged must still be refused, and every receipt such a build stored must still load.
 """
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -16,7 +17,7 @@ from howhard.payload_store import put
 from howhard.report import report
 from howhard.storage import locked
 from howhard.validation import HowHardError
-from legacy_receipts import AUTHENTIC_V6_FLOOR, AUTHENTIC_V6_TIE, authentic_v6
+from legacy_receipts import AUTHENTIC_V6_FLOOR, AUTHENTIC_V6_ROUNDING, AUTHENTIC_V6_TIE, authentic_v6
 
 
 def store(engine, receipt):
@@ -133,3 +134,33 @@ def test_a_v6_order_that_does_not_follow_from_the_filters_is_refused(tmp_path):
     tampered = {**deepcopy(receipt), "capability": capability}
     with pytest.raises(HowHardError, match="the order does not follow from the filters and the observations"):
         load(engine.config, store(engine, tampered))
+
+
+def rounding_pair(tmp_path, scenario, python):
+    receipt = authentic_v6(tmp_path, fixture=AUTHENTIC_V6_ROUNDING / f"{scenario}-{python}")
+    other = "py313" if python == "py311" else "py311"
+    return receipt, json.loads((AUTHENTIC_V6_ROUNDING / f"{scenario}-{other}" / "receipt.json").read_bytes())
+
+
+@pytest.mark.parametrize("python", ["py311", "py313"])
+def test_a_v6_receipt_whose_order_both_roundings_reach_loads_with_its_own_prior(tmp_path, python):
+    # The two versions start from different orders and learn the same one, A, B, C, D, from the
+    # runs; the first hypothesis whose order matches may not be the one the receipt was made with.
+    receipt, other = rounding_pair(tmp_path, "learned", python)
+    engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
+    capability = receipt["capability"]
+    assert capability["order"] == other["capability"]["order"] and len(capability["evidence"]) == 2
+    assert abs(capability["cells"][0]["P_clear"] - other["capability"]["cells"][0]["P_clear"]) > .4
+    assert load(engine.config, store(engine, receipt)) == receipt
+
+
+@pytest.mark.parametrize("python", ["py311", "py313"])
+def test_a_v6_band_cut_from_a_prior_rounded_either_way_loads(tmp_path, python):
+    # The weighted prior at B is 0.8999999999999999 on Python 3.11 and 0.9000000000000001 on 3.13:
+    # the probabilities agree within the tolerance, but the band ends at C on one and at B on the other.
+    receipt, other = rounding_pair(tmp_path, "prior", python)
+    engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
+    capability = receipt["capability"]
+    assert capability["order"] == other["capability"]["order"] and not capability["evidence"]
+    assert capability["band"] != other["capability"]["band"]
+    assert load(engine.config, store(engine, receipt)) == receipt

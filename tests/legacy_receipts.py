@@ -43,6 +43,7 @@ AUTHENTIC_V10 = Path(__file__).resolve().parent / "fixtures" / "decision-v10"
 AUTHENTIC_V6 = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6"
 AUTHENTIC_V6_TIE = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-tie"
 AUTHENTIC_V6_FLOOR = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-floor"
+AUTHENTIC_V6_ROUNDING = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-rounding"
 
 
 def _authentic(directory, fixture, name="receipt.json"):
@@ -72,7 +73,9 @@ def authentic_v6(directory, name="receipt.json", fixture=AUTHENTIC_V6):
     fixture's seven runs (``fixtures/decision-v11-capability-v6``). ``AUTHENTIC_V6_TIE`` holds one
     receipt per Python version for the same inputs (``receipt-py311.json``,
     ``receipt-py313.json``), whose ranks tie on one version and not the other, and
-    ``AUTHENTIC_V6_FLOOR`` one whose band follows from its floored posterior. Each fixture's
+    ``AUTHENTIC_V6_FLOOR`` one whose band follows from its floored posterior, and
+    ``AUTHENTIC_V6_ROUNDING`` two scenarios, each made on both Python versions, whose orders agree
+    but whose priors do not (``learned-py3XX/``, ``prior-py3XX/``). Each fixture's
     ``make_fixture.py`` records how it was made. The receipt is returned unstored: create the
     engine, then store it under its digest.
     """

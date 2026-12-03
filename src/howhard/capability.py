@@ -665,8 +665,9 @@ def _ordinal_consensus(filters, worlds, weights, cells):
     in the order the block lists them: the language model's, then each memory's.
 
     Those builds summed with ``sum``, whose rounding changed in Python 3.12, so ranks tied in
-    exact arithmetic could be stored in either order. This returns the (order, prior) of each
-    rounding, the same pair twice when the rounding decides nothing.
+    exact arithmetic could be stored in either order, and the prior can differ in its last
+    place. This returns the (order, prior) of each rounding, the same pair twice when the
+    rounding decides nothing; a receipt must follow from one of them as a whole.
     """
     baseline = filters["filter:llm"]["order"]
     model = {c["key"]: c["model"] for c in cells}
@@ -997,9 +998,51 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         expected_strengths = _timely_strengths(state["order"], state["evidence"], fallback_seconds=fallback_sec)
         if any(abs(item["timely_strength"] - exp) > 1e-12 for item, exp in zip(state["evidence"], expected_strengths)):
             raise HowHardError("decision.capability: inconsistent timely_strength")
+    def cut(numbered):
+        """Check the band, and in v6 and v7 the core and the reserved cells, against ``numbered``.
+
+        Returns the cells the core and the reserved slots forecast, or ``None`` before v6.
+        """
+        if has_split_band:
+            independent_prior = (
+                state["baseline"]
+                if not state["evidence"] and len(filters) == 1 and "prior_sources" not in state
+                else None
+            )
+            clear = {c["key"]: c["P_clear"] for c in numbered}
+            timely = {c["key"]: c["P_timely"] for c in numbered}
+            share = _recomputed_share(state, constants, host) if host_aware else None
+            expected_band = (stated_band(state["order"], clear, timely, state["policy"], share) if stated else
+                             _forecast_band(state["order"], clear, timely, state["policy"],
+                                            independent_prior=independent_prior, share=share))
+            if band != expected_band:
+                raise HowHardError("decision.capability: band does not match the frozen probabilities")
+        if host_aware:
+            # The core, the reserved cells and the cells that get the first forecasts all follow from the band.
+            from .evidence import close
+            policy = state["policy"]
+            if len(band) > policy["max_forecast_cells"]:
+                raise HowHardError("decision.capability: forecast budget exceeded")
+            if state["core"] != _core(band, policy):
+                raise HowHardError("decision.capability: core does not match the band")
+            proven = sorted({c["family"] for c in semantic["evidence_candidates"]["candidates"]})
+            if state["proven_families"] != proven:
+                raise HowHardError("decision.capability: proven families do not match the scored candidates")
+            reserved = _reserved(numbered, state["core"], share, set(proven), policy)
+            if not isinstance(state["reserved"], list) or len(state["reserved"]) != len(reserved):
+                raise HowHardError("decision.capability: reserved cells do not follow from the band and the candidate runs")
+            for stored, wanted in zip(state["reserved"], reserved):
+                keys(stored, ["key", "reason", "bar"], where="capability reserved cell")
+                if (stored["key"], stored["reason"]) != (wanted["key"], wanted["reason"]) or not close(stored["bar"], wanted["bar"]):
+                    raise HowHardError("decision.capability: reserved cells do not follow from the band and the candidate runs")
+            return set(forecast_cells(state))
+        return None
+
     if host_aware:
         # The order and both posteriors follow from the prior and the validated observations, as
-        # aggregate made them: from the stated values in v7, from the ordinal filters in v6.
+        # aggregate made them: from the stated values in v7, from the ordinal filters in v6. Each
+        # rounding a v6 block can have been computed with is one hypothesis, and its order, its
+        # probabilities, the band and the reserved cells must all follow from the same one.
         # v5 and older blocks are not recomputed.
         from .evidence import close
         observations = state["evidence"]
@@ -1008,58 +1051,34 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         else:
             weights = {e["key"]: e["weight"] for e in state["beliefs"]["experts"]}
             starts = _ordinal_consensus(filters, state["worlds"], weights, cells)
+        failures = []
         for initial, start in starts:
             learned = _learn_order(initial, start, observations, cells, state["policy"]) if observations else initial
-            if state["order"] == learned:
-                break
+            if state["order"] != learned:
+                failures.append((0, HowHardError("decision.capability: the order does not follow from the "
+                                                 + ("stated values" if stated else "filters") + " and the observations")))
+                continue
+            along = dict(zip(learned, [start[k] for k in initial]))
+            clear_now, _ = _posterior(learned, along, observations, state["policy"], floored=not stated)
+            timely_now, _ = _posterior(learned, along, observations, state["policy"], floored=not stated,
+                                       targets=[item["timely_strength"] for item in observations])
+            try:
+                if any(not close(c["P_clear"], clear_now[c["key"]]) or not close(c["P_timely"], timely_now[c["key"]])
+                       for c in state["cells"]):
+                    raise HowHardError("decision.capability: probabilities do not follow from the prior and the observations")
+                # The band and the reserved cells are cut from the recomputed numbers: a stored copy
+                # within tolerance must not move a cut.
+                forecasted = cut([{**c, "P_clear": clear_now[c["key"]], "P_timely": timely_now[c["key"]]}
+                                  for c in state["cells"]])
+            except HowHardError as exc:
+                failures.append((1, exc))
+                continue
+            break
         else:
-            raise HowHardError("decision.capability: the order does not follow from the "
-                               + ("stated values" if stated else "filters") + " and the observations")
-        along = dict(zip(learned, [start[k] for k in initial]))
-        clear_now, _ = _posterior(learned, along, observations, state["policy"], floored=not stated)
-        timely_now, _ = _posterior(learned, along, observations, state["policy"], floored=not stated,
-                                   targets=[item["timely_strength"] for item in observations])
-        if any(not close(c["P_clear"], clear_now[c["key"]]) or not close(c["P_timely"], timely_now[c["key"]])
-               for c in state["cells"]):
-            raise HowHardError("decision.capability: probabilities do not follow from the prior and the observations")
-        # The band and the reserved cells are cut from the recomputed numbers: a stored copy within
-        # tolerance must not move a cut.
-        numbered = [{**c, "P_clear": clear_now[c["key"]], "P_timely": timely_now[c["key"]]} for c in state["cells"]]
+            # Refuse with the reason of the hypothesis that got furthest.
+            raise max(failures, key=lambda failure: failure[0])[1]
     else:
-        numbered = state["cells"]
-    if has_split_band:
-        independent_prior = (
-            state["baseline"]
-            if not state["evidence"] and len(filters) == 1 and "prior_sources" not in state
-            else None
-        )
-        clear = {c["key"]: c["P_clear"] for c in numbered}
-        timely = {c["key"]: c["P_timely"] for c in numbered}
-        share = _recomputed_share(state, constants, host) if host_aware else None
-        expected_band = (stated_band(state["order"], clear, timely, state["policy"], share) if stated else
-                         _forecast_band(state["order"], clear, timely, state["policy"],
-                                        independent_prior=independent_prior, share=share))
-        if band != expected_band:
-            raise HowHardError("decision.capability: band does not match the frozen probabilities")
-    if host_aware:
-        # The core, the reserved cells and the cells that get the first forecasts all follow from the band.
-        from .evidence import close
-        policy = state["policy"]
-        if len(band) > policy["max_forecast_cells"]:
-            raise HowHardError("decision.capability: forecast budget exceeded")
-        if state["core"] != _core(band, policy):
-            raise HowHardError("decision.capability: core does not match the band")
-        proven = sorted({c["family"] for c in semantic["evidence_candidates"]["candidates"]})
-        if state["proven_families"] != proven:
-            raise HowHardError("decision.capability: proven families do not match the scored candidates")
-        reserved = _reserved(numbered, state["core"], share, set(proven), policy)
-        if not isinstance(state["reserved"], list) or len(state["reserved"]) != len(reserved):
-            raise HowHardError("decision.capability: reserved cells do not follow from the band and the candidate runs")
-        for stored, wanted in zip(state["reserved"], reserved):
-            keys(stored, ["key", "reason", "bar"], where="capability reserved cell")
-            if (stored["key"], stored["reason"]) != (wanted["key"], wanted["reason"]) or not close(stored["bar"], wanted["bar"]):
-                raise HowHardError("decision.capability: reserved cells do not follow from the band and the candidate runs")
-        forecasted = set(forecast_cells(state))
+        cut(state["cells"])
     if not isinstance(state["widening"], list) or len(state["widening"]) > state["policy"]["widening_rounds"]:
         raise HowHardError("decision.capability: invalid widening rounds")
     stronger = state["order"][hi+1:]
