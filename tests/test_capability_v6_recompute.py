@@ -1,7 +1,8 @@
 """A v6 capability block's order and probabilities are recomputed on load from its prior and runs.
 
-The receipt is the one a 6.0.1 build stored (``fixtures/decision-v11-capability-v6``); an edit
-that keeps every stored number monotone and the band unchanged must still be refused.
+The receipts are ones a 6.0.1 build stored (``fixtures/decision-v11-capability-v6*``, each made
+by its ``make_fixture.py``). An edit that keeps every stored number monotone and the band
+unchanged must still be refused, and every receipt such a build stored must still load.
 """
 from copy import deepcopy
 
@@ -15,7 +16,7 @@ from howhard.payload_store import put
 from howhard.report import report
 from howhard.storage import locked
 from howhard.validation import HowHardError
-from legacy_receipts import authentic_v6
+from legacy_receipts import AUTHENTIC_V6_FLOOR, AUTHENTIC_V6_TIE, authentic_v6
 
 
 def store(engine, receipt):
@@ -31,7 +32,9 @@ def authentic(tmp_path):
     engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
     capability = receipt["capability"]
     assert (receipt["format"], capability["format"]) == ("howhard-decision-v11", "howhard-capability-v6")
-    assert len(capability["evidence"]) == 6 and capability["band"] == capability["order"][:2]
+    assert len(capability["evidence"]) == 7 and capability["band"] == capability["order"]
+    # A slow clean run makes each cell's P_timely differ from its P_clear.
+    assert all(c["P_timely"] < c["P_clear"] - .1 for c in capability["cells"])
     return engine, receipt
 
 
@@ -60,18 +63,18 @@ def set_clear(capability, index, value, *, timely=False):
 
 
 def raise_weakest(capability):
-    # 0.592 -> 0.62: still below the next cell, above the minimum, and the band keeps its two cells.
-    set_clear(capability, 0, .62)
+    # 0.615 -> 0.65: still below the next cell and above the lower edge, so the band is unchanged.
+    set_clear(capability, 0, .65)
 
 
 def lower_weakest_timely(capability):
-    set_clear(capability, 0, .58, timely=True)
+    # 0.393 -> 0.38: still below the minimum, so the timely interval starts where it did.
+    set_clear(capability, 0, .38, timely=True)
 
 
 def lower_strongest(capability):
-    # 0.981 -> 0.975: still above the band's upper cell, so the band is unchanged.
-    set_clear(capability, 2, .975)
-    set_clear(capability, 2, .975, timely=True)
+    # 0.99894 -> 0.9985: still above the next cell and within the upper margin of it.
+    set_clear(capability, 2, .9985)
 
 
 @pytest.mark.parametrize("edit", [raise_weakest, lower_weakest_timely, lower_strongest])
@@ -82,3 +85,51 @@ def test_a_v6_probability_that_does_not_follow_from_its_prior_and_runs_is_refuse
     decision_id = store(engine, tampered)
     with pytest.raises(HowHardError, match="probabilities do not follow from the prior and the observations"):
         load(engine.config, decision_id)
+
+
+@pytest.mark.parametrize("python", ["py311", "py313"])
+def test_a_v6_receipt_loads_whichever_python_summed_its_ranks(tmp_path, python):
+    # Two cells' ranks tie in exact arithmetic. A 6.0.1 build on Python 3.11 summed one to
+    # 0.9999999999999999 and stored A before B; on 3.13 both summed to 1.0 and it stored B first.
+    receipt = authentic_v6(tmp_path, f"receipt-{python}.json", AUTHENTIC_V6_TIE)
+    engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
+    capability = receipt["capability"]
+    assert capability["format"] == "howhard-capability-v6" and not capability["evidence"]
+    models = {c["key"]: c["model"] for c in capability["cells"]}
+    first = "fixture/model-a" if python == "py311" else "fixture/model-b"
+    assert models[capability["order"][0]] == first
+    assert load(engine.config, store(engine, receipt)) == receipt
+
+
+def test_a_v6_receipt_with_no_observation_keeps_the_band_its_floored_posterior_gave(tmp_path):
+    # With no observation a 6.0.1 build still floored the posterior, leaving the upper cut cell at
+    # 0.8999999999999999, below the reliable edge, so its band reached the next cell. Unfloored, the
+    # cell is 0.9 and the band would stop there.
+    receipt = authentic_v6(tmp_path, fixture=AUTHENTIC_V6_FLOOR)
+    engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
+    capability = receipt["capability"]
+    assert not capability["evidence"] and capability["cells"][2]["P_clear"] < .9
+    assert capability["band"] == capability["order"]
+    assert load(engine.config, store(engine, receipt)) == receipt
+
+
+def test_a_v6_order_that_does_not_follow_from_the_filters_is_refused(tmp_path):
+    # Swap the two cells that do not tie, C and D, with every copy of the order kept consistent:
+    # each cell keeps the probability of its position, and the executed cell moves with its key.
+    receipt = authentic_v6(tmp_path, "receipt-py313.json", AUTHENTIC_V6_TIE)
+    engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
+    capability = deepcopy(receipt["capability"])
+    c, d = capability["order"][2], capability["order"][3]
+    swap = {c: d, d: c}
+    capability["order"][2:4] = [d, c]
+    first, second = capability["cells"][2], capability["cells"][3]
+    for name in ("key", "model", "family", "effort", "agent"):
+        first[name], second[name] = second[name], first[name]
+    for field in ("band", "core"):
+        capability[field] = [swap.get(k, k) for k in capability[field]]
+    capability["lower"], capability["upper"] = (swap.get(capability[e], capability[e]) for e in ("lower", "upper"))
+    executed = next(cell for cell in capability["cells"] if cell["key"] == capability["executed"]["key"])
+    capability["executed"] = {k: executed[k] for k in ("key", "classification", "position", "P_clear")}
+    tampered = {**deepcopy(receipt), "capability": capability}
+    with pytest.raises(HowHardError, match="the order does not follow from the filters and the observations"):
+        load(engine.config, store(engine, tampered))

@@ -644,25 +644,46 @@ def _learn_order(order, cdf, obs, cells, policy):
         order, score = best, best_score
 
 
+def _summed(values, *, compensated):
+    """``sum`` of floats as Python computes it: left to right before 3.12, or from 3.12 on with
+    Neumaier's compensation, which can round a sum a unit in the last place differently."""
+    total = correction = 0.
+    for x in values:
+        t = total + x
+        if compensated:
+            correction += (total - t) + x if abs(total) >= abs(x) else (x - t) + total
+        total = t
+    return total + correction if compensated and correction and math.isfinite(correction) else total
+
+
 def _ordinal_consensus(filters, worlds, weights, cells):
-    """The order and the prior a v6 block learned from, as builds before v7 made them.
+    """The orders and priors a v6 block can have learned from, as builds before v7 made them.
 
     Each cell's rank is its position averaged over the experts' orders, and the order follows
     the ranks without reordering any model's efforts. The prior is the experts' worlds averaged
     along that order, pooled to be monotone. ``filters`` maps each expert to its ordinal filter
     in the order the block lists them: the language model's, then each memory's.
+
+    Those builds summed with ``sum``, whose rounding changed in Python 3.12, so ranks tied in
+    exact arithmetic could be stored in either order. This returns the (order, prior) of each
+    rounding, the same pair twice when the rounding decides nothing.
     """
     baseline = filters["filter:llm"]["order"]
-    rank = {k: sum(weights[e] * filters[e]["order"].index(k) for e in filters) for k in baseline}
     model = {c["key"]: c["model"] for c in cells}
-    chains = {}
-    for k in baseline:
-        chains.setdefault(model[k], []).append(k)
-    order = []
-    while any(chains.values()):
-        head = min((m for m in chains if chains[m]), key=lambda m: (rank[chains[m][0]], baseline.index(chains[m][0])))
-        order.append(chains[head].pop(0))
-    return order, _pav_along(order, {k: sum(weights[e] * worlds[e][k] for e in filters) for k in order})
+    found = []
+    for compensated in (False, True):
+        rank = {k: _summed((weights[e] * filters[e]["order"].index(k) for e in filters), compensated=compensated)
+                for k in baseline}
+        chains = {}
+        for k in baseline:
+            chains.setdefault(model[k], []).append(k)
+        order = []
+        while any(chains.values()):
+            head = min((m for m in chains if chains[m]), key=lambda m: (rank[chains[m][0]], baseline.index(chains[m][0])))
+            order.append(chains[head].pop(0))
+        found.append((order, _pav_along(order, {k: _summed((weights[e] * worlds[e][k] for e in filters), compensated=compensated)
+                                                for k in order})))
+    return found
 
 
 def _pav_along(order, raw_cdf):
@@ -983,12 +1004,15 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         from .evidence import close
         observations = state["evidence"]
         if stated:
-            initial, start = stated_order(prior, cells), prior
+            starts = [(stated_order(prior, cells), prior)]
         else:
             weights = {e["key"]: e["weight"] for e in state["beliefs"]["experts"]}
-            initial, start = _ordinal_consensus(filters, state["worlds"], weights, cells)
-        learned = _learn_order(initial, start, observations, cells, state["policy"]) if observations else initial
-        if state["order"] != learned:
+            starts = _ordinal_consensus(filters, state["worlds"], weights, cells)
+        for initial, start in starts:
+            learned = _learn_order(initial, start, observations, cells, state["policy"]) if observations else initial
+            if state["order"] == learned:
+                break
+        else:
             raise HowHardError("decision.capability: the order does not follow from the "
                                + ("stated values" if stated else "filters") + " and the observations")
         along = dict(zip(learned, [start[k] for k in initial]))

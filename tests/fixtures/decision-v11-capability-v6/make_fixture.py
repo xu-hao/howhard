@@ -34,7 +34,8 @@ FORECASTS = {"fixture/model-a": {"clean": .90, "loud": .07, "silent": .03, "toke
              "fixture/model-b": {"clean": .93, "loud": .05, "silent": .02, "tokens": 15000, "seconds": 400},
              "fixture/model-c": {"clean": .96, "loud": .03, "silent": .01, "tokens": 12000, "seconds": 300}}
 RUNS = [("fixture/model-a", "clean", 500.), ("fixture/model-a", "loud", 700.), ("fixture/model-a", "loud", 650.),
-        ("fixture/model-b", "clean", 380.), ("fixture/model-b", "silent", 420.), ("fixture/model-b", "clean", 300.)]
+        ("fixture/model-b", "clean", 380.), ("fixture/model-b", "silent", 420.), ("fixture/model-b", "clean", 300.),
+        ("fixture/model-b", "clean", 4000.)]  # A slow clean run, so a cell's P_timely differs from its P_clear.
 
 
 class Similar:
@@ -75,6 +76,7 @@ def main():
         capability = receipt["capability"]
         assert (receipt["format"], capability["format"]) == ("howhard-decision-v11", "howhard-capability-v6")
         assert capability["evidence"], "the fixture must count its runs as evidence"
+        assert any(c["P_timely"] < c["P_clear"] - 1e-6 for c in capability["cells"]), "a slow run must lower P_timely"
         (HERE / "receipt.json").write_bytes(canonical(receipt) + b"\n")
         state = engine.config.state_root
         (HERE / "outcomes.jsonl").write_bytes((state / "outcomes.jsonl").read_bytes())

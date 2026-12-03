@@ -41,31 +41,42 @@ from howhard.success import (
 
 AUTHENTIC_V10 = Path(__file__).resolve().parent / "fixtures" / "decision-v10"
 AUTHENTIC_V6 = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6"
+AUTHENTIC_V6_TIE = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-tie"
+AUTHENTIC_V6_FLOOR = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-floor"
 
 
-def authentic_v10(directory, fixture=AUTHENTIC_V10):
+def _authentic(directory, fixture, name="receipt.json"):
+    receipt = json.loads((fixture / name).read_bytes())
+    state = directory / ".howhard"
+    state.mkdir(parents=True)
+    (state / "project.json").write_text(json.dumps({"format": "howhard-project-v1", "id": receipt["project_identity"]}) + "\n")
+    for record in ("outcomes.jsonl", "native-models.json"):
+        if (fixture / record).exists():
+            shutil.copyfile(fixture / record, state / record)
+    return receipt
+
+
+def authentic_v10(directory):
     """Lay out a store in ``directory`` that holds what a 5.0.0 build recorded; return its v10 receipt.
 
     The directory gets the fixture's project identity, its six recorded runs and its native
     registry. The receipt is returned unstored: create the engine, then store it under its digest.
     """
-    receipt = json.loads((fixture / "receipt.json").read_bytes())
-    state = directory / ".howhard"
-    state.mkdir(parents=True)
-    (state / "project.json").write_text(json.dumps({"format": "howhard-project-v1", "id": receipt["project_identity"]}) + "\n")
-    for name in ("outcomes.jsonl", "native-models.json"):
-        shutil.copyfile(fixture / name, state / name)
-    return receipt
+    return _authentic(directory, AUTHENTIC_V10)
 
 
-def authentic_v6(directory):
+def authentic_v6(directory, name="receipt.json", fixture=AUTHENTIC_V6):
     """Lay out a store in ``directory`` that holds what a 6.0.1 build recorded; return its receipt.
 
-    The receipt is a v11 decision with a v6 capability block that counted the fixture's six runs
-    (``fixtures/decision-v11-capability-v6``, made by its ``make_fixture.py``). It is returned
-    unstored: create the engine, then store it under its digest.
+    By default the receipt is a v11 decision with a v6 capability block that counted the
+    fixture's seven runs (``fixtures/decision-v11-capability-v6``). ``AUTHENTIC_V6_TIE`` holds one
+    receipt per Python version for the same inputs (``receipt-py311.json``,
+    ``receipt-py313.json``), whose ranks tie on one version and not the other, and
+    ``AUTHENTIC_V6_FLOOR`` one whose band follows from its floored posterior. Each fixture's
+    ``make_fixture.py`` records how it was made. The receipt is returned unstored: create the
+    engine, then store it under its digest.
     """
-    return authentic_v10(directory, AUTHENTIC_V6)
+    return _authentic(directory, fixture, name)
 
 
 def without_reserved_slots(directory):
