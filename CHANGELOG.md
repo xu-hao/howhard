@@ -16,7 +16,8 @@
     effort first; equal values across models keep inventory order.
   - A band longer than `max_forecast_cells` keeps its strongest cells instead of asking
     for one re-filter and then refusing, and an inventory whose best cell stays below
-    `min_clear_probability` gets a band of that cell instead of being refused.
+    `min_clear_probability` gets a clearing interval of that cell instead of being
+    refused; the timely interval still applies.
   - Prototypes store each cell's stated value with `source: "stated"`. Values stored by
     earlier builds came from list position; they are not reused, and the next filter for
     that cell replaces them, so a warm prototype asks for one more filter call. A cell

@@ -514,20 +514,22 @@ def stated_worlds(baseline, memory_filters, covered_priors=None):
     return worlds, prior_sources
 
 
-def mixture(worlds, weights):
-    """Each cell's prior: its stated values averaged with the experts' weights.
+def bounded_mean(values, weights):
+    """The weighted average of ``values``, held within the range of the values with positive weight.
 
     Rounding can carry a weighted sum a unit in the last place outside the values averaged, so
-    experts that agree on 0.9 could give 0.8999999999999999 and move a band edge. The average is
-    held within the range of the values its weighted experts gave, which is within [0, 1].
+    values that agree on 0.9 could average to 0.8999999999999999 and move a band edge.
     """
-    weighted = [e for e in worlds if weights[e] > 0] or list(worlds)
-    prior = {}
-    for key in worlds["filter:llm"]:
-        values = [worlds[e][key] for e in weighted]
-        total = math.fsum(weights[e] * worlds[e][key] for e in worlds)
-        prior[key] = min(max(values), max(min(values), total))
-    return prior
+    weighted = [v for v, w in zip(values, weights) if w > 0] or list(values)
+    total = math.fsum(w * v for v, w in zip(values, weights)) / math.fsum(weights)
+    return min(max(weighted), max(min(weighted), total))
+
+
+def mixture(worlds, weights):
+    """Each cell's prior: its stated values averaged with the experts' weights (``bounded_mean``)."""
+    experts = list(worlds)
+    return {key: bounded_mean([worlds[e][key] for e in experts], [weights[e] for e in experts])
+            for key in worlds["filter:llm"]}
 
 
 def _core(band, policy):
@@ -963,14 +965,19 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         if any(not close(c["P_clear"], clear_now[c["key"]]) or not close(c["P_timely"], timely_now[c["key"]])
                for c in state["cells"]):
             raise HowHardError("decision.capability: probabilities do not follow from the prior and the observations")
+        # The band and the reserved cells are cut from the recomputed numbers: a stored copy within
+        # tolerance must not move a cut.
+        numbered = [{**c, "P_clear": clear_now[c["key"]], "P_timely": timely_now[c["key"]]} for c in state["cells"]]
+    else:
+        numbered = state["cells"]
     if has_split_band:
         independent_prior = (
             state["baseline"]
             if not state["evidence"] and len(filters) == 1 and "prior_sources" not in state
             else None
         )
-        clear = {c["key"]: c["P_clear"] for c in state["cells"]}
-        timely = {c["key"]: c["P_timely"] for c in state["cells"]}
+        clear = {c["key"]: c["P_clear"] for c in numbered}
+        timely = {c["key"]: c["P_timely"] for c in numbered}
         share = _recomputed_share(state, constants, host) if host_aware else None
         expected_band = (stated_band(state["order"], clear, timely, state["policy"], share) if stated else
                          _forecast_band(state["order"], clear, timely, state["policy"],
@@ -988,7 +995,7 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         proven = sorted({c["family"] for c in semantic["evidence_candidates"]["candidates"]})
         if state["proven_families"] != proven:
             raise HowHardError("decision.capability: proven families do not match the scored candidates")
-        reserved = _reserved(state["cells"], state["core"], share, set(proven), policy)
+        reserved = _reserved(numbered, state["core"], share, set(proven), policy)
         if not isinstance(state["reserved"], list) or len(state["reserved"]) != len(reserved):
             raise HowHardError("decision.capability: reserved cells do not follow from the band and the candidate runs")
         for stored, wanted in zip(state["reserved"], reserved):

@@ -1211,6 +1211,7 @@ def match_context(engine, task_type, context):
 
 def prepare_stage1(reader, bundle):
     """Attach prototype match metadata to bundle and pre-materialize Stage 1 when all cells are covered."""
+    from .capability import bounded_mean
     from .payload_store import _connect
 
     payload = bundle["payload"]
@@ -1251,19 +1252,18 @@ def prepare_stage1(reader, bundle):
     covered_priors = {}
     for cell in payload["cells"]:
         pair = (cell["model"], cell["effort"])
-        prior_w = 0.0
-        prior_clear_sum = 0.0
+        values, weights = [], []
         for proto, _, w in hits:
             entry = cells_by_proto.get(proto["prototype_id"], {}).get(pair)
             if entry is None:
                 continue
             pr = entry["prior"]
             if isinstance(pr, dict) and pr.get("source") == STATED_SOURCE and "P_clear" in pr:
-                prior_w += w
-                prior_clear_sum += w * float(pr["P_clear"])
+                values.append(float(pr["P_clear"]))
+                weights.append(w)
 
-        if prior_w > 0:
-            covered[cell["key"]] = covered_priors[cell["key"]] = prior_clear_sum / prior_w
+        if sum(weights) > 0:
+            covered[cell["key"]] = covered_priors[cell["key"]] = bounded_mean(values, weights)
 
     bundle["prototype_state"] = {
         "mode": "hit",

@@ -529,9 +529,9 @@ def test_historical_outcomes_jsonl_backfill_synthesizes_stage_one_and_asks_the_f
     candidates = [{"model": "claude-sonnet-5-5", "effort": "high", "usd_per_mtok": 0.4}]
     picked = engine.pick("Y", "Repair rollback unit helper check", native_candidates=candidates, seed=9)
     assert picked["chosen"]["model"] == "claude-sonnet-5-5"
-    # The backfilled runs give the Stage 1 order with no call. The Stage 2 forecast is never built
-    # from them: the forecaster is asked for it once.
-    assert [c["kind"] for c in spy.calls if c.get("phase") == "baseline"] == ["predict"]
+    # The backfilled runs are evidence, not stated values: the filter is asked once for Stage 1. The
+    # Stage 2 forecast is never built from them either: the forecaster is asked for it once.
+    assert [c["kind"] for c in spy.calls if c.get("phase") == "baseline"] == ["filter", "predict"]
     (row,) = picked["semantic"]["worlds"]["llm"]
     assert (row["clean"], row["loud"], row["silent"], row["tokens"], row["seconds"]) == (0.92, 0.06, 0.02, 10000, 120)
     assert picked["semantic"]["stored_forecasts"] == []

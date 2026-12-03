@@ -676,7 +676,8 @@ reaches the lower edge {math}`P_{\mathrm{lo}}`. Its anchor is the first cell fro
 that is *reliable*, with {math}`P_{\mathrm{clear}}\ge P_{\mathrm{rel}}`, or the start
 when no cell is. It ends at the first cell from the anchor whose remaining gain to the
 strongest cell, {math}`P_{\mathrm{clear}}(\text{strongest})-P_{\mathrm{clear}}(c)`, is
-below the upper margin {math}`G`. Both edges follow the caught share:
+below the upper margin {math}`G`, or, for stated probabilities, is zero, so a margin of
+zero still ends it at the first strongest cell. Both edges follow the caught share:
 
 ```{math}
 :label: band-edges

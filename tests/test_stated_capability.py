@@ -383,7 +383,7 @@ def evidence_receipt(tmp_path):
     return engine, receipt
 
 
-@pytest.mark.parametrize("tamper", ["weakest-posterior", "tied-order", "evidence-row"])
+@pytest.mark.parametrize("tamper", ["weakest-posterior", "weakest-timely", "tied-order", "evidence-row"])
 def test_a_receipt_with_evidence_whose_order_or_posterior_does_not_follow_is_refused(tmp_path, tamper):
     engine, receipt = evidence_receipt(tmp_path)
     cap = receipt["capability"]
@@ -392,6 +392,11 @@ def test_a_receipt_with_evidence_whose_order_or_posterior_does_not_follow_is_ref
         # The second weakest cell is not forecast and far below the band, and raising it keeps the order
         # monotone (the weakest is tied with it): only recomputing the posterior sees this.
         rows[1]["P_clear"] += 1e-4
+    elif tamper == "weakest-timely":
+        # Lower the third cell's timely probability: it is not forecast, stays above the cell before it
+        # and below its P_clear, and is far below the band, so only the timely posterior check sees it.
+        assert rows[2]["key"] not in cap["band"] and rows[2]["P_timely"] - rows[1]["P_timely"] > 2e-4
+        rows[2]["P_timely"] -= 1e-4
     elif tamper == "tied-order":
         # The two cells stated at 0.05 trade places, each keeping its position's probabilities.
         cap["order"][0], cap["order"][1] = cap["order"][1], cap["order"][0]
@@ -401,3 +406,69 @@ def test_a_receipt_with_evidence_whose_order_or_posterior_does_not_follow_is_ref
         del cap["evidence"][0]["weight"]
     with pytest.raises(HowHardError, match="decision.capability|capability evidence"):
         load(engine.config, receipt)
+
+
+def test_a_band_is_checked_against_the_recomputed_probabilities_not_the_stored_copies(tmp_path):
+    engine = Engine(directory=tmp_path)
+    receipt = decide(engine, ladder(3), lambda request: by_value(request, [.55, .9, .94]))
+    cap = receipt["capability"]
+    middle = cap["order"][1]
+    assert cap["band"] == cap["order"][:2]
+    # Just below the reliable edge the band runs on to the third cell, yet the stored .9 copies are
+    # within tolerance of the changed statement.
+    cap["baseline"]["P_clear"][middle] = cap["worlds"]["filter:llm"][middle] = .89999999999
+    with pytest.raises(HowHardError, match="band does not match"):
+        load(engine.config, receipt)
+
+
+def test_matched_prototypes_that_store_the_same_value_give_it_exactly(tmp_path, monkeypatch):
+    from howhard import prototypes
+    engine = Engine(directory=tmp_path)
+    first = decide(engine, ladder(3), lambda request: by_value(request, [.55, .9, .94]))
+    assert first["capability"]["band"] == first["capability"]["order"][:2]
+    real = prototypes.match_context
+
+    def three_equal_matches(reader, task_type, context):
+        # Three prototypes that match equally and each stored the same values; 1/3 of .9, three times,
+        # sums to 0.8999999999999999 in floating point.
+        hits, rep = real(reader, task_type, context)
+        (proto, score, _), = hits
+        return [(proto, score, 1 / 3)] * 3, rep
+
+    monkeypatch.setattr(prototypes, "match_context", three_equal_matches)
+    pending = engine.prepare("task", "Repair rollback", native_candidates=ladder(3))
+    assert pending["baseline_request"] is None
+    middle = first["capability"]["order"][1]
+    assert pending["request"]["no_memory_filter"]["P_clear"][middle] == .9
+    # The band the filter stage cuts from the stored values (the stub's repeated prototype would make
+    # stage two refuse its stored forecasts as duplicates, so the test ends here).
+    pending = engine.decide(pending["request_id"], {"memory_filters": [], "reason": "Stored stated values"}, seed=7)
+    assert pending["stage"] == "forecast"
+    assert pending["capability"]["band"] == pending["capability"]["order"][:2]
+
+
+def test_below_the_minimum_the_best_cell_clears_and_the_timely_interval_still_applies():
+    from howhard.capability import stated_band
+    policy = {"min_clear_probability": .5, "reliability_probability": .9, "overpowered_gain_margin": 0.,
+              "max_forecast_cells": 8}
+    order, clear = ["low", "high"], {"low": .3, "high": .3}
+    # Tied at clearing and at clearing in time: the band is the first best cell.
+    assert stated_band(order, clear, {"low": .2, "high": .2}, policy, None) == ["low"]
+    # The stronger cell clears in time more often: the timely interval keeps it for the time comparison.
+    assert stated_band(order, clear, {"low": .1, "high": .2}, policy, None) == ["low", "high"]
+
+
+def test_a_repeated_pick_keeps_the_stored_value_over_a_replayed_filter_answer(tmp_path):
+    from test_dynamic_prototypes import SpyLLM, TopicSimilarityDouble
+    engine = Engine(directory=tmp_path, llm=SpyLLM(), retrieval=TopicSimilarityDouble())
+    a, b = {"model": "fixture/a", "effort": "high"}, {"model": "fixture/b", "effort": "high"}
+    first = load(engine.config, engine.pick("task", "Repair rollback boundary", native_candidates=[a], seed=7)["decision_id"])
+    stored_a = first["capability"]["cells"][0]["prior"]
+    # The two-cell filter states a different value for a; the partial hit keeps the stored one.
+    partial = load(engine.config, engine.pick("task", "Repair rollback boundary", native_candidates=[a, b], seed=7)["decision_id"])
+    key_a = next(c["key"] for c in partial["capability"]["cells"] if c["model"] == "fixture/a")
+    assert partial["capability"]["baseline"]["P_clear"][key_a] != stored_a
+    assert partial["capability"]["prior_sources"] == {key_a: pytest.approx(stored_a)}
+    # The same pick again is fully covered: it must not replay the earlier raw filter answer.
+    again = load(engine.config, engine.pick("task", "Repair rollback boundary", native_candidates=[a, b], seed=7)["decision_id"])
+    assert next(c["prior"] for c in again["capability"]["cells"] if c["key"] == key_a) == pytest.approx(stored_a)

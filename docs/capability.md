@@ -113,7 +113,8 @@ For example, at `epsilon = 0.10`, `d_0 = 0.8 / 0.9 = 0.889`. With `F_all = 60` a
 ```text
 lower edge:  P_clear(o) >= e
              e = max(min_clear_probability, 1 - epsilon / (1 - d + epsilon * d))
-upper edge:  the first reliable cell o with  P_clear(strongest) - P_clear(o) < g
+upper edge:  the first reliable cell o with  P_clear(strongest) - P_clear(o) < g,
+             or (a stated filter) P_clear(o) = P_clear(strongest)
              g = min(overpowered_gain_margin,
                      overpowered_gain_margin * epsilon / ((1 - epsilon) * (1 - d)))
 ```
@@ -146,13 +147,14 @@ along the order, the configured edges give cells 2 to 6: 0.55 is the first value
 0.05 of 0.99. The edges at `d = 0.524` give cells 4 to 7: 0.84 is the first value at
 0.811 or more, and 0.985 is the first reliable cell within 0.0117 of 0.99.
 
-If no cell reaches `e`, the band starts at the first cell with the highest `P_clear`,
-even when that value is below `min_clear_probability`: an inventory that cannot clear
-the task gets a band of its best cell and is not refused. Reserved slots can still add
-forecasts for other cells, and the {ref}`admission tiers <admission-tiers>` decide which
-forecast cell runs. (Capability v6 and older
-receipts refused it.) `e` and `g` move the clearing interval only; the timely interval
-keeps the configured values.
+If no cell reaches `e`, the clearing interval is the first cell with the highest
+`P_clear`, even when that value is below `min_clear_probability`: an inventory that
+cannot clear the task is not refused. The timely interval applies as usual, so a later
+cell that is the near-best option for clearing in time joins the band for the time
+comparison. Reserved slots can still add forecasts for other cells, and the
+{ref}`admission tiers <admission-tiers>` decide which forecast cell runs. (Capability v6
+and older receipts refused it.) `e` and `g` move the clearing interval only; the timely
+interval keeps the configured values.
 
 ## Similarity-weighted censored observations
 
@@ -394,9 +396,10 @@ values each expert gave, with stored prototype values in place of the filter's o
 the cells listed in `prior_sources`. Each cell also stores `prior`, its values averaged
 by the experts' weights, and `reversal`. On load the worlds, each cell's `prior` and
 `reversal`, the learned order, both posteriors (from the prior and the stored
-observations) and the band, cut to the budget, are recomputed and must match; v6 and older
-blocks do not recompute the order or the posteriors. Decision v11 receipts written by
-earlier builds carry
+observations) and the band, cut to the budget, are recomputed and must match. The band
+and the reserved cells are cut from the recomputed probabilities, not the stored copies.
+v6 and older blocks do not recompute the order or the posteriors. Decision v11 receipts
+written by earlier builds carry
 `howhard-capability-v6` blocks and still load: their filters are an order with two cut
 points, their prior follows `prior_cdf`, and mixed seen and unseen `prior_sources` are
 projected monotone along the order.

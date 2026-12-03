@@ -239,9 +239,10 @@ class Engine:
                 )
                 if not has_baseline and not has_memories:
                     replay = semantic.cached_exact_replay(self, bundle["payload"], bundle["snapshot"], host=bundle["host"])
-                    # A replayed forecast round must state the rows reused from store for this request.
-                    if replay is not None and bundle["stage"] == "forecast" and (
-                            replay[1].get("no_memory_forecasts") != bundle["payload"].get("no_memory_forecasts")):
+                    # A replayed round must state the values reused from store for this request: the
+                    # stored stated values in a filter round, the stored rows in a forecast round.
+                    fixed = "no_memory_filter" if bundle["stage"] == "filter" else "no_memory_forecasts"
+                    if replay is not None and replay[1].get(fixed) != bundle["payload"].get(fixed):
                         replay = None
                     if replay is not None:
                         response, payload, usage = replay
