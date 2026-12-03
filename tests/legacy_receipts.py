@@ -40,6 +40,21 @@ from howhard.success import (
 )
 
 AUTHENTIC_V10 = Path(__file__).resolve().parent / "fixtures" / "decision-v10"
+AUTHENTIC_V6 = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6"
+AUTHENTIC_V6_TIE = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-tie"
+AUTHENTIC_V6_FLOOR = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-floor"
+AUTHENTIC_V6_ROUNDING = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6-rounding"
+
+
+def _authentic(directory, fixture, name="receipt.json"):
+    receipt = json.loads((fixture / name).read_bytes())
+    state = directory / ".howhard"
+    state.mkdir(parents=True)
+    (state / "project.json").write_text(json.dumps({"format": "howhard-project-v1", "id": receipt["project_identity"]}) + "\n")
+    for record in ("outcomes.jsonl", "native-models.json"):
+        if (fixture / record).exists():
+            shutil.copyfile(fixture / record, state / record)
+    return receipt
 
 
 def authentic_v10(directory):
@@ -48,13 +63,23 @@ def authentic_v10(directory):
     The directory gets the fixture's project identity, its six recorded runs and its native
     registry. The receipt is returned unstored: create the engine, then store it under its digest.
     """
-    receipt = json.loads((AUTHENTIC_V10 / "receipt.json").read_bytes())
-    state = directory / ".howhard"
-    state.mkdir(parents=True)
-    (state / "project.json").write_text(json.dumps({"format": "howhard-project-v1", "id": receipt["project_identity"]}) + "\n")
-    for name in ("outcomes.jsonl", "native-models.json"):
-        shutil.copyfile(AUTHENTIC_V10 / name, state / name)
-    return receipt
+    return _authentic(directory, AUTHENTIC_V10)
+
+
+def authentic_v6(directory, name="receipt.json", fixture=AUTHENTIC_V6):
+    """Lay out a store in ``directory`` that holds what a 6.0.1 build recorded; return its receipt.
+
+    By default the receipt is a v11 decision with a v6 capability block that counted the
+    fixture's seven runs (``fixtures/decision-v11-capability-v6``). ``AUTHENTIC_V6_TIE`` holds one
+    receipt per Python version for the same inputs (``receipt-py311.json``,
+    ``receipt-py313.json``), whose ranks tie on one version and not the other, and
+    ``AUTHENTIC_V6_FLOOR`` one whose band follows from its floored posterior, and
+    ``AUTHENTIC_V6_ROUNDING`` two scenarios, each made on both Python versions, whose orders agree
+    but whose priors do not (``learned-py3XX/``, ``prior-py3XX/``). Each fixture's
+    ``make_fixture.py`` records how it was made. The receipt is returned unstored: create the
+    engine, then store it under its digest.
+    """
+    return _authentic(directory, fixture, name)
 
 
 def without_reserved_slots(directory):
@@ -207,9 +232,10 @@ def to_capability_v6(receipt):
     """The receipt with a v6 capability block: an order with two cut points in place of stated values.
 
     Each expert's world becomes the prior v6 derives from its ordinal filter, with stored
-    prototype priors projected monotone along the order. Loading checks worlds against the
-    filters and the band against the stored probabilities; it does not recompute the posterior,
-    so the cells keep their stored probabilities.
+    prototype priors projected monotone along the order. The cells keep their stored order and
+    probabilities. Loading recomputes both from the ordinal filters and the observations, so the
+    receipt loads only when they match: as they do when its stated values are ``prior_cdf``
+    values (the ``stated_filters.from_ordinal`` fixtures), whose v6 prior is the same.
     """
     receipt = deepcopy(receipt)
     cap = receipt["capability"]
