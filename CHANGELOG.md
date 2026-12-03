@@ -33,15 +33,19 @@
     [capability contract](https://github.com/xu-hao/howhard/blob/main/docs/capability.md)
     and the installed `howhard` skill.
 
+- **Codex 0.173.0 exec streams collect (#178).** `howhard usage collect` accepts
+  `host_version: 0.173.0` with the `codex-exec-v1` adapter: a stream that codex-cli
+  0.173.0 wrote reports the same completed-turn usage fields, including
+  `cache_write_input_tokens`, and collects as a complete usage envelope. Session
+  transcripts (`codex-session-v1`) still accept only 0.166.0.
 - **A v6 capability block is checked against its own inputs on load (#177).** Its
   learned order and both posteriors are recomputed from its ordinal filters and its
   observations, as the builds that wrote it computed them, and must match; the band and
   the reserved cells are cut from the recomputed probabilities. A v6 receipt with a
   probability edited by more than the probability tolerance, 1e-10, no longer loads,
-  even when the band is unchanged. The ranks are summed as Python 3.11
-  and as Python 3.12 and later round them, so a receipt stored on either loads where
-  exactly tied ranks put its cells in a different order. v5 and older blocks are not
-  recomputed.
+  even when the band is unchanged. The ranks are summed as Python 3.11 and as Python
+  3.12 and later round them, so a receipt stored on either loads where exactly tied
+  ranks put its cells in a different order. v5 and older blocks are not recomputed.
 
 ## 6.0.1 — 2026-12-01
 
