@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 7.0.0 — 2026-12-03
+
+A major release: the capability filter's answer and the prepared request change.
+
+### Upgrade notes
+
+- **Prepare requests again.** Prepared requests are `howhard-agent-request-v8`. A
+  request prepared by 6.0.x (`howhard-agent-request-v7`) is refused with "run
+  `howhard context` again".
+- **Answer the filter with probabilities.** The independent filter and each memory
+  adjustment answer `{P_clear: {cell key: probability}}` instead of an order with two
+  cut points. Upgrade the native plugin, whose `howhard` skill describes the new answer,
+  together with the backend: a 6.0.x backend refuses the new answer, and 7.0.0 refuses
+  the old one.
+- **Stored receipts keep loading.** New decisions carry `howhard-capability-v7` blocks
+  under `howhard-decision-v11`. v11 receipts with `howhard-capability-v6` blocks keep
+  loading, validating and accepting outcomes; they are now recomputed on load, and one
+  whose probabilities do not follow from its own inputs is refused.
+- **Warm prototypes ask once more.** Prototype values stored by 6.0.x came from list
+  position and are not reused, so the next filter for those cells is asked again.
+
+### Changes
 
 - **The capability filter states probabilities instead of an order (#175).** The
   independent filter and each memory adjustment now answer `{P_clear: {cell key:
