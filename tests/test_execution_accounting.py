@@ -2,6 +2,7 @@
 from conftest import forecast_request
 from copy import deepcopy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -770,3 +771,30 @@ def test_sdk_requires_verified_underlying_claude_runtime_not_package_version(tmp
     assert usage["status"] == "complete"
     assert usage["provenance"]["host_version"] == "2.1.318"
     assert usage["segments"][0]["estimated_cost"]["usd"] == .12
+
+
+CODEX_0_173 = Path(__file__).parent / "fixtures" / "codex-exec-0.173.0.jsonl"
+
+
+def test_a_captured_codex_0_173_exec_stream_collects_complete_usage(tmp_path, monkeypatch, capsys):
+    # Captured from `codex exec --json` of codex-cli 0.173.0 with a one-word prompt. Its
+    # completed turn adds cache_write_input_tokens beside the fields 0.166.0 reported.
+    from howhard.cli import main
+    monkeypatch.chdir(tmp_path)
+    session = json.loads(CODEX_0_173.read_text().splitlines()[0])["thread_id"]
+    manifest = {"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "0.173.0",
+                "adapter": "codex-exec-v1", "source": str(CODEX_0_173), "session_id": session, "scope": "self",
+                "start": 0, "end": CODEX_0_173.stat().st_size, "completed": True, "provider": "openai",
+                "model": "fixture-model", "service_tier": None}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    assert main(["usage", "collect", "--manifest", str(path)]) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "0.173.0"
+    assert [s["tokens"] for s in envelope["segments"]] == [counts(input=18629 - 13824, output=5, cache_read=13824)]
+    assert envelope["segments"][0]["reported_tokens"] == 18629 + 5
+
+
+def test_a_codex_version_with_no_checked_schema_is_refused(tmp_path):
+    with pytest.raises(HowHardError, match="unsupported host/schema"):
+        collect(artifact(tmp_path, codex_events(), host_version="0.172.0"))

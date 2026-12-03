@@ -1282,7 +1282,8 @@ retains a measured inclusive aggregate when category coverage is partial; effect
 `tokens` uses it only when every segment aggregate and the completed boundary are known.
 An interrupted boundary never becomes a complete scalar total. Collector sources
 retain host/schema version, content hash, coordinate and span/source identity, provider,
-model and tier. Supported schemas are Codex `0.166.0`, Claude sessions
+model and tier. Supported schemas are Codex `0.166.0` for both Codex adapters and
+`0.173.0` for `codex-exec-v1`, Claude sessions
 `2.1.318`, and Claude SDK artifacts from the verified underlying Claude Code runtime
 `2.1.318`, and Antigravity `1.5.18` (`agy-print-v1` for `agy --output-format
 stream-json` and `agy-transcript-v1` for a conversation's
