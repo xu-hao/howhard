@@ -156,8 +156,9 @@ def test_a_v6_receipt_whose_order_both_roundings_reach_loads_with_its_own_prior(
 
 @pytest.mark.parametrize("python", ["py311", "py313"])
 def test_a_v6_band_cut_from_a_prior_rounded_either_way_loads(tmp_path, python):
-    # The weighted prior at B is 0.8999999999999999 on Python 3.11 and 0.9000000000000001 on 3.13:
-    # the probabilities agree within the tolerance, but the band ends at C on one and at B on the other.
+    # The weighted prior at B differs in its last place between the versions, and B's floored
+    # posterior is 0.8999999999999999 on Python 3.11 and 0.9000000000000001 on 3.13: the
+    # probabilities agree within the tolerance, but the band ends at C on one and at B on the other.
     receipt, other = rounding_pair(tmp_path, "prior", python)
     engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
     capability = receipt["capability"]

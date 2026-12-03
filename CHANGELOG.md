@@ -41,9 +41,9 @@
 - **A v6 capability block is checked against its own inputs on load (#177).** Its
   learned order and both posteriors are recomputed from its ordinal filters and its
   observations, as the builds that wrote it computed them, and must match; the band and
-  the reserved cells are cut from the recomputed probabilities. A v6 receipt with a
-  probability edited by more than the probability tolerance, 1e-10, no longer loads,
-  even when the band is unchanged. The ranks and the prior are summed as Python 3.11 and
+  the reserved cells are cut from the recomputed probabilities. A v6 receipt whose
+  probabilities differ from every replay of its inputs by more than the probability
+  tolerance, 1e-10, no longer loads, even when the band is unchanged. The ranks and the prior are summed as Python 3.11 and
   as Python 3.12 and later round them, and a receipt loads when its order, posteriors,
   band and reserved cells all follow from one of the two, so a receipt stored on either
   version loads. v5 and older blocks are not recomputed.

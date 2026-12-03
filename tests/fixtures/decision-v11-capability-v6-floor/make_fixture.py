@@ -1,14 +1,13 @@
 """Write the v6 mass-floor fixture beside this file with a 6.0.1 build.
 
 With no observation, a 6.0.1 build still applied the posterior's mass floor, which leaves the
-filter's upper cut cell a little below ``reliability_probability`` (0.8999999999999998 rather
-than 0.9). Once the asking host has a failed run on record, the band is cut from those
-probabilities rather than copied from the filter, and the timely interval then reaches past
-that cell; without the floor it would stop there. Here two earlier routed decisions, on other
-tasks, failed: one loudly and one silently, which sets the clearing margin to about 0.026, above
-the 0.025 between the two strongest cells, so the timely interval decides where the band ends.
-Then the language model orders four cells A, B, C, D with its cuts at A and C. No run of this
-task is recorded, so the block has no observations.
+filter's upper cut cell a little below ``reliability_probability`` (0.8999999999999999 rather
+than 0.9). Once the asking host has failed runs on record, the band is cut from those
+probabilities rather than copied from the filter. Here two earlier routed decisions, on other
+tasks, failed: one loudly and one silently. Then the language model orders four cells A, B, C, D
+with its cuts at A and C. No run of this task is recorded, so the block has no observations.
+The stored C is 0.8999999999999999, and both the clearing and the timely interval reach D;
+unfloored, C would be 0.9 and the band would stop at C.
 
 Nothing here is read by the tests; it records how the fixture was made. Run it against a
 checkout of the v6.0.1 tag::

@@ -405,12 +405,13 @@ order. Their learned order and both posteriors are recomputed on load too, as th
 computed them: the order starts from each cell's position averaged over the experts'
 orders, without reordering a model's efforts; the prior is the experts' worlds averaged
 along it and pooled to be monotone; and the posterior keeps its mass floor even with no
-observation. Those builds summed ranks and priors with Python's `sum`, which rounds floats differently
-from Python 3.12 on: cells whose ranks tie exactly could be stored in either order, and a
-prior a unit in the last place apart can move a band edge. Both roundings are tried, and
-the stored order, both posteriors, the band and the reserved cells must all follow from
-the same one. The band and the reserved cells are cut from the recomputed probabilities.
-Capability v5 and older blocks do not recompute the order or the posteriors.
+observation. Those builds summed ranks and priors with Python's `sum`, which rounds
+floats differently from Python 3.12 on: cells whose ranks tie exactly could be stored in
+either order, and a prior a unit in the last place apart can move a band edge. Both
+roundings are tried, and the stored order, both posteriors, the band and the reserved
+cells must all follow from the same one. The band and the reserved cells are cut from
+the recomputed probabilities. Capability v5 and older blocks do not recompute the order
+or the posteriors.
 
 Both v7 and v6 blocks store observations drawn from the receipt's scored evidence
 candidates, with weights that are recomputed on load, and a band checked against the
@@ -422,7 +423,7 @@ both edges are recomputed from the recorded `F` and `C`, which are taken as reco
 and the band, the core, the reserved cells and the widening order are recomputed from
 them; forecasts must cover exactly the core, the reserved cells, the band cells that
 took unfilled slots and the widening cells. A receipt whose band, core or reserved cells
-do not follow from its stored numbers is refused. Each cell also stores the candidate's
+do not follow from its recomputed probabilities and caught shares is refused. Each cell also stores the candidate's
 {ref}`agent label <host-and-agent-names>` (`null` when unnamed), which must match the
 receipt's inventory and does not affect the order, the probabilities or the band; it
 decides only which agents the reserved slots count as missing. A stored `P_clear` or

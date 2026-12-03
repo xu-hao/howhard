@@ -8,8 +8,9 @@ and their priors with it. Each scenario gives the same inputs to both versions:
   only, so the two versions start from different orders. A silent failure at A and a clean run
   at B then teach both the same order, A, B, C, D, but from different priors.
 - ``prior``: the language model and two memories all order three cells A, B, C with cuts at A
-  and B. The weighted prior at B is 0.8999999999999999 on 3.11 and 0.9000000000000001 on 3.13,
-  so the band ends at C on one and at B on the other.
+  and B. The weighted prior at B differs in its last place between the versions, and with no
+  observation the floored posterior at B is 0.8999999999999999 on 3.11 and 0.9000000000000001
+  on 3.13, so the band ends at C on one and at B on the other.
 
 Nothing here is read by the tests; it records how the fixtures were made. Run it with a 6.0.1
 build on Python 3.11 and on a later Python; each run writes ``<scenario>-py3XX/receipt.json``
