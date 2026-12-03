@@ -16,7 +16,7 @@ from .memory import MemoryStore
 from .llm import LLMError, resolve
 from . import semantic
 
-REQUEST_FORMAT = "howhard-agent-request-v7"
+REQUEST_FORMAT = "howhard-agent-request-v8"
 # The frozen shape of a prepared request. A request is readable only in this shape: one that
 # an earlier build prepared without a part is refused with the part's name, and nothing
 # completes it.
@@ -469,7 +469,7 @@ class Engine:
         if bundle["stage"] == "filter":
             covered_priors = (
                 bundle["prototype_state"].get("stage1_covered_priors")
-                if "no_memory_filter" not in source_payload and not bundle["refilter_round"]
+                if "no_memory_filter" not in source_payload
                 else None
             )
             from .native import agents
@@ -481,14 +481,6 @@ class Engine:
             bundle["coarse_usage"] = semantic.combine_usage(bundle["coarse_usage"], usage)
             state["reader_usage"] = {k: deepcopy(bundle["coarse_usage"][k]) for k in ("backend", "seconds", "cost_usd", "calls")}
             state["refilter_rounds"] = bundle["refilter_round"]
-            if len(state["band"]) > state["policy"]["max_forecast_cells"]:
-                if bundle["refilter_round"]:
-                    raise HowHardError("capability.max_forecast_cells exceeded after re-filter; provide a tighter capability filter")
-                bundle["refilter_round"] = 1
-                bundle["payload"].pop("no_memory_filter", None)
-                bundle["payload"]["refilter"] = {"reason": "max_forecast_cells exceeded; provide a tighter filter", "previous": response["filter"],
-                                                   "band_cells": len(state["band"]), "max_forecast_cells": state["policy"]["max_forecast_cells"]}
-                return self._save_request(bundle)
             if "no_memory_filter" not in source_payload:
                 prototypes.record_stage1_baseline(self, bundle, response["filter"])
             bundle["capability"] = state

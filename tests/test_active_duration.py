@@ -369,7 +369,7 @@ def test_frozen_v7_receipts_and_historical_journals_load_validate_observe_replay
     current = load(engine.config, engine.decide(b["request_id"], forecasts(b["baseline_request"]), seed=11)["decision_id"])
     assert current["format"] == "howhard-decision-v11"
     assert current["semantic"]["format"] == "howhard-semantic-v8"
-    assert current["capability"]["format"] == "howhard-capability-v6"
+    assert current["capability"]["format"] == "howhard-capability-v7"
     v9_receipt = to_v9(current)
     v9_id = digest(v9_receipt)
     with locked(engine.config):

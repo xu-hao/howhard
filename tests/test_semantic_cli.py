@@ -66,7 +66,9 @@ elif r["kind"]=="filter":
  if r.get("phase")=="baseline":
   levels={e:i for i,e in enumerate(["low","medium","high","xhigh","max","ultra"])}
   order=[c["key"] for c in sorted(r["cells"],key=lambda c:(c["model"],levels.get(c["effort"],99)))]
-  print(json.dumps({"filter":{"order":order,"lower":order[0],"upper":order[min(len(order),12)-1]},"reason":"fixture filter"}))
+  from howhard.capability import prior_cdf
+  ordinal={"order":order,"lower":order[0],"upper":order[min(len(order),12)-1]}
+  print(json.dumps({"filter":{"P_clear":prior_cdf(ordinal,r["filter_policy"])},"reason":"fixture filter"}))
  else:
   print(json.dumps({"memory_filters":[],"reason":"fixture"}))
 elif r.get("phase")=="baseline":

@@ -72,11 +72,12 @@ original run's text, project snapshot and usage measurements.
 ## Two reader stages in a frozen request
 
 `context` first returns a capability-filter baseline and memory request over the full
-inventory. Its task-specific order is recomputed for each decision. Submitting the
+inventory. The filter states each cell's probability of clearing the task, and the
+task-specific order is recomputed from those values for each decision. Submitting the
 filter to `decide` returns a new request ID for calibrated forecasts over the fit band.
 Both stages keep the original task and project snapshot and independently reject stale
-evidence or memory. Retrieval, one explicit re-filter, and each stronger-only widening
-round also return bound request IDs. Follow the returned `stage` until a `decision_id`
+evidence or memory. Retrieval and each stronger-only widening round also return bound
+request IDs. Follow the returned `stage` until a `decision_id`
 is produced. Neither clean baseline includes earlier execution evidence or memories.
 
 The receipt freezes full inventory coverage, capability positions/classes, prior-only

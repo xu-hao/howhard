@@ -220,8 +220,9 @@ operational timing/cache metadata may differ between invocations.
 Receipts use the {ref}`frozen formats <frozen-formats>`: `howhard-decision-v11` with
 semantic state `howhard-semantic-v8` (reader prompt `semantic-reader-v8`), whose
 forecast rows accept the {ref}`stated ranges <forecast-contract>` on active time and
-token kinds, capability state `howhard-capability-v6` and accepted-result selection
-state. Requests use `howhard-agent-request-v7`. Stored `v7` to `v10` receipts keep
+token kinds, capability state `howhard-capability-v7` (stated probabilities; v11
+receipts written by earlier builds carry `howhard-capability-v6`) and accepted-result
+selection state. Requests use `howhard-agent-request-v8`. Stored `v7` to `v10` receipts keep
 loading, validating, accepting feedback and taking part in belief replay and reporting
 under their own rules. Receipts v1–v6 remain in the store but are excluded from
 predictive scoring; raw evidence already linked to them remains intact.
@@ -263,7 +264,7 @@ one has a usable stored forecast made under the request's host, or requesting on
 the forecast cells that have none. Pass the same `--host NAME` on every request of one
 agent: a forecast is stored under that name and reused only for it, and a request with
 no name reuses only forecasts stored with no name. Evaluate any non-null baseline independently and submit
-`{forecasts, memory_forecasts, reason}` (or `{memory_forecasts, reason}` when `null`). Handle explicit re-filter or stronger-only
+`{forecasts, memory_forecasts, reason}` (or `{memory_forecasts, reason}` when `null`). Handle stronger-only
 widening requests until a decision ID is returned. The full inventory remains bound
 throughout; follow-up commands never replace it. Retrieval returns a new request ID including frozen results.
 Unrelated writes do not invalidate an in-flight request: belief/expert weights and

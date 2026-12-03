@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- **The capability filter states probabilities instead of an order (#175).** The
+  independent filter and each memory adjustment now answer `{P_clear: {cell key:
+  probability}}`: for every cell, the chance it finishes this task cleanly, a real
+  estimate rather than a rank. These values are the prior, and the fit band is cut from
+  them with the same edges as before. Earlier builds took an order with two cut points
+  and made every number from a cell's position (in a 55-cell inventory the weakest cell
+  started at about 4e-10, whatever the task), so neither the prior nor the band carried a judgment that
+  outcomes could check.
+  - Effort order is a heuristic, not a rule: a higher effort rated below a lower one
+    (overthinking) is accepted, kept where its value puts it and marked
+    `reversal: true` on the receipt's cell. Equal values put the lower effort first.
+  - A band longer than `max_forecast_cells` keeps its strongest cells instead of asking
+    for one re-filter and then refusing, and an inventory whose best cell stays below
+    `min_clear_probability` routes to that cell instead of being refused.
+  - Prototypes store each cell's stated value with `source: "stated"`. Values stored by
+    earlier builds came from list position; they are not reused, and the next filter for
+    that cell replaces them, so a warm prototype asks for one more filter call.
+  - New decisions carry `howhard-capability-v7` blocks, still under
+    `howhard-decision-v11`; each cell adds `prior` and `reversal`. v11 receipts with
+    `howhard-capability-v6` blocks keep loading, validating and accepting outcomes.
+    Prepared requests are `howhard-agent-request-v8`; prepare a new request after
+    upgrading. The filter answer shape is described in the
+    [capability contract](https://github.com/xu-hao/howhard/blob/main/docs/capability.md)
+    and the installed `howhard` skill.
+
 ## 6.0.1 — 2026-12-01
 
 - Declare repository integrations with Gardenia’s unified `tools` list and refresh

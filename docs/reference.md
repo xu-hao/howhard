@@ -1477,8 +1477,8 @@ relative to the `howhard` package.
 | Semantic state of a receipt | `semantic.FORMAT` | `howhard-semantic-v8` |
 | Reader prompt of a receipt | `semantic.PROMPT_VERSION` | `semantic-reader-v8` |
 | Interval kind of a receipt | `semantic.INTERVAL_KIND` | `log-odds-grid` |
-| Capability state of a receipt | `capability.FORMAT` | `howhard-capability-v6` |
-| Prepared request | `engine.REQUEST_FORMAT` | `howhard-agent-request-v7` |
+| Capability state of a receipt | `capability.FORMAT` | `howhard-capability-v7` |
+| Prepared request | `engine.REQUEST_FORMAT` | `howhard-agent-request-v8` |
 | Project snapshot | `context.PROJECT_FORMAT` | `howhard-project-v1` |
 | Context encoder | `context.FORMAT` | `howhard-context-v1` |
 | Native registry | `native.FORMAT` | `howhard-native-v1` |
@@ -1498,7 +1498,12 @@ including one without its `request_snapshot`, is refused by the checks of its fi
 The semantic format and reader prompt live in the packaged `data/semantic.toml`, and
 `semantic.RECEIPT_SEMANTICS` pairs them with each decision format.
 
-The capability state stores the cells, each with its `agent` label. Its `band` is an
+The capability state stores the stated filter (`baseline`, a `{P_clear: {key: probability}}`
+map, as is each memory adjustment) and the cells, each with its `agent` label, its `prior`
+(its stated values averaged by the experts' weights) and its `reversal` flag. A v11
+receipt written by an earlier build may instead carry `howhard-capability-v6`, whose
+filters are an order with two cut points and whose cells have no `prior` or `reversal`;
+it keeps loading under its own rules. Its `band` is an
 ordered list of fit cells that can omit `intermediate` cells between its `lower` and
 `upper` endpoints. It also stores `caught_share` (`host`, `F_all`, `C_all`, `F_host`,
 `C_host`, `d_0`, `d_all`, `d_host` and the two band edges `e` and `g`), the `core` (the

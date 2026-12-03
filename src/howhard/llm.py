@@ -93,10 +93,11 @@ class ClaudeCLI:
             properties = {"operations": {"type": "array", "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["add", "edit", "remove", "restore", "merge", "split"]}}, "required": ["op"], "additionalProperties": True}}, "reason": {"type": "string"}}
             schema = {"type": "object", "properties": properties, "required": ["operations", "reason"], "additionalProperties": False}
         elif request["kind"] == "filter":
+            # The cell keys vary by request, so the stated values are an open map of probabilities.
             filter_schema = {"type": "object", "properties": {
-                "order": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                "lower": {"type": "string"}, "upper": {"type": "string"}},
-                "required": ["order", "lower", "upper"], "additionalProperties": False}
+                "P_clear": {"type": "object", "minProperties": 1,
+                            "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}},
+                "required": ["P_clear"], "additionalProperties": False}
             if request.get("phase") == "baseline":
                 schema = {"type": "object", "properties": {"filter": filter_schema, "reason": {"type": "string"}},
                           "required": ["filter", "reason"], "additionalProperties": False}

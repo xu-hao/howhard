@@ -22,7 +22,9 @@ elif r["kind"]=="filter":
   levels={e:i for i,e in enumerate(["low","medium","high","xhigh","max","ultra"])}
   cells=sorted(r["cells"],key=lambda c:(c["model"],levels.get(c["effort"],99)))
   order=[c["key"] for c in cells]
-  print(json.dumps({"filter":{"order":order,"lower":order[0],"upper":order[min(len(order),r["filter_policy"]["max_forecast_cells"])-1]},"reason":"fixture filter"}))
+  from howhard.capability import prior_cdf
+  ordinal={"order":order,"lower":order[0],"upper":order[min(len(order),r["filter_policy"]["max_forecast_cells"])-1]}
+  print(json.dumps({"filter":{"P_clear":prior_cdf(ordinal,r["filter_policy"])},"reason":"fixture filter"}))
  else:
   print(json.dumps({"memory_filters":[],"reason":"fixture"}))
 elif r.get("phase")=="baseline":
@@ -131,10 +133,11 @@ def forecast_request(engine, pending):
 
 def fixture_filter(request):
     from howhard.capability import EFFORT_ORDER
+    from stated_filters import from_ordinal
     cells = sorted(request["cells"], key=lambda c: (c["model"], EFFORT_ORDER.get(c["effort"], 99)))
     order = [c["key"] for c in cells]
-    return {"filter": {"order": order, "lower": order[0],
-                       "upper": order[min(len(order), request["filter_policy"]["max_forecast_cells"])-1]},
+    upper = order[min(len(order), request["filter_policy"]["max_forecast_cells"])-1]
+    return {"filter": from_ordinal(order, order[0], upper, request["filter_policy"]),
             "memory_filters": [], "reason": "Synthetic task-local ordinal prior"}
 
 

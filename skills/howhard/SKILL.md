@@ -64,9 +64,10 @@ the host's actual tools execute the task.
    mismatch as a reason to report routing unavailable. When `baseline_request` is `null` (matched prototypes already cover every
    cell), skip the isolated baseline call, omit `filter` or `forecasts`, and reason only
    over active memories (`{memory_filters, reason}` or `{memory_forecasts, reason}`).
-   When `baseline_request` is non-null at `stage=filter`, supply a complete task-specific
-   capability order over emitted opaque cell keys and nonempty lower/upper fit cuts plus
-   up to eight cited `memory_filters`. Submit to `decide`, then use its NEW
+   When `baseline_request` is non-null at `stage=filter`, state `P_clear` for every
+   emitted opaque cell key: the probability that the cell finishes this task cleanly, a
+   real estimate rather than a rank (more effort usually helps but can overthink), plus
+   up to eight cited `memory_filters` in the same shape. Submit to `decide`, then use its NEW
    `stage=forecast` request ID: if Stage 2 `baseline_request` is non-null, forecast
    every cell in `baseline_request.cells` (only the forecast cells with no usable stored
    forecast made under this request's `--host`; the other cells reuse their stored

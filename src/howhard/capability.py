@@ -1,4 +1,9 @@
-"""Task-conditioned ordinal threshold reader over the shared execution evidence."""
+"""Task-conditioned threshold reader over the shared execution evidence.
+
+From v7 the independent filter states each option's probability of clearing the task; the
+order, the prior and the band follow from those stated values. Formats up to v6 stated an
+order with two cut points, from which ``prior_cdf`` derived the prior; they are still read.
+"""
 
 from copy import deepcopy
 from datetime import datetime
@@ -11,7 +16,8 @@ from .context import DECISION_FORMAT, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LE
 from .llm import LLMError, SETTINGS
 from .validation import HowHardError, keys, number, text
 
-FORMAT = "howhard-capability-v6"
+FORMAT = "howhard-capability-v7"
+LEGACY_FORMAT_V6 = "howhard-capability-v6"
 LEGACY_FORMAT_V5 = "howhard-capability-v5"
 LEGACY_FORMAT_V4 = "howhard-capability-v4"
 LEGACY_FORMAT_V3 = "howhard-capability-v3"
@@ -64,15 +70,24 @@ def validate_policy(policy, *, host_aware=True):
     return policy
 
 
+FILTER_CONTRACT = (
+    "Return {P_clear: {cell key: probability}}. For EVERY supplied key, state the probability that this "
+    "option finishes THIS TASK IN THIS PROJECT cleanly, without a capability failure: a real estimate on "
+    "the probability scale, not a rank. Ties are allowed. Rate for this task only; there is no universal "
+    "model ranking. Within a model, more effort usually clears at least as often, but it can overthink "
+    "and do worse: rate a higher effort below a lower one only when this task invites overthinking. "
+    "Rate capability fit only, not price or silent-risk policy. Never omit inventory keys.")
+
+
 def request(payload, policy):
     result = deepcopy(payload)
     result["kind"] = "filter"
     result["cells"] = [{**c, "key": cell_key(c)} for c in result["cells"]]
     result["filter_policy"] = deepcopy(policy)
     result["contract"] = {
-        "filter": "Return {order: [opaque cell keys], lower: key, upper: key}. Order EVERY supplied key exactly once, weakest to strongest FOR THIS TASK AND PROJECT only. Inclusive lower/upper delimit a nonempty fit band. Known efforts within a model are ordinal low < medium < high < xhigh < max < ultra; keep custom controls in your proposed within-model order. No universal model ranking. Exclude only for capability fit, not price or silent-risk policy. Keep the band within max_forecast_cells where justified; never omit inventory keys.",
-        "memory_filters": "Array of up to eight {id,version,filter}: full conditional order/cut-point adjustments for relevant ACTIVE retrieved memories, including read-only execution experts. Interrupted executions (such as usage_limit, provider_error, host_error or cancelled) are operational interruptions, not capability failures. Cite exact id/version. No invented outcomes. Omitted experts have no adjustment.",
-        "reason": "Brief explanation of task-specific placement and cut points.",
+        "filter": FILTER_CONTRACT,
+        "memory_filters": "Array of up to eight {id,version,filter}: a full conditional P_clear adjustment, in the filter's shape, for each relevant ACTIVE retrieved memory, including read-only execution experts. Interrupted executions (such as usage_limit, provider_error, host_error or cancelled) are operational interruptions, not capability failures. Cite exact id/version. No invented outcomes. Omitted experts have no adjustment.",
+        "reason": "Brief explanation of the task-specific estimates.",
         "request_more": payload["contract"]["request_more"]}
     return result
 
@@ -84,13 +99,25 @@ def baseline_request(payload):
     result["context"] = deepcopy(payload.get("prototype_context", payload["context"]))
     result.update(phase="baseline", cells=[{k: c[k] for k in ("key", "family", "effort", "model")} for c in payload["cells"]],
                   filter_policy=deepcopy(payload["filter_policy"]),
-                  contract="Return ONLY {filter: {order: [key, ...], lower: key, upper: key}, reason: string}. " + payload["contract"]["filter"] + " No memory, evidence, beliefs or retrieval is available in this independent call.")
-    if "refilter" in payload:
-        result["refilter"] = deepcopy(payload["refilter"])
+                  contract="Return ONLY {filter: {P_clear: {key: probability, ...}}, reason: string}. " + payload["contract"]["filter"] + " No memory, evidence, beliefs or retrieval is available in this independent call.")
     return result
 
 
 def validate_filter(value, cells):
+    """A stated filter: one probability in [0, 1] for every inventory cell, and nothing else."""
+    keys(value, ["P_clear"], where="capability filter")
+    stated, known = value["P_clear"], {c["key"] for c in cells}
+    if not isinstance(stated, dict) or set(stated) != known:
+        raise LLMError("capability filter: P_clear must state every cell exactly once; missing or unknown cell key")
+    for key, probability in stated.items():
+        if (type(probability) not in (int, float) or not math.isfinite(probability)
+                or not 0 <= probability <= 1):
+            raise LLMError("capability filter: each P_clear must be a probability in [0, 1]")
+    return value
+
+
+def validate_ordinal_filter(value, cells):
+    """An ordinal filter of a v6 or older receipt: a complete order with two cut points."""
     keys(value, ["order", "lower", "upper"], where="capability filter")
     order = value["order"]
     known = {c["key"]: c for c in cells}
@@ -347,6 +374,11 @@ def _timely_strengths(order, obs, *, fallback_seconds=None):
 def _posterior(order, cdf, obs, policy, *, targets=None):
     probabilities = np.asarray([cdf[k] for k in order])
     probabilities = np.maximum.accumulate(probabilities)
+    if not obs:
+        # With no observation the posterior is the prior itself. The mass floor below exists so
+        # that evidence can reach an interval the prior left empty, as tied cells do; applied with
+        # nothing to update it would pull a stated 0.9 just below the reliable edge.
+        return dict(zip(order, np.clip(probabilities, 0., 1.).tolist())), 0.
     masses = np.diff(np.r_[0., probabilities, 1.])
     logs = np.log(np.maximum(masses, 1e-12))
     positions = {k: i for i, k in enumerate(order)}
@@ -373,15 +405,19 @@ def _upper_cut(learned_order, probabilities, lo, policy, *, margin=None):
     return next((i for i in range(anchor, n) if best - probabilities[learned_order[i]] < margin), n - 1)
 
 
-def _forecast_band(order, clear, timely, policy, *, independent_prior=None, share=None):
-    """The fit band. ``share`` moves the clearing interval's two edges; the timely interval keeps the configured ones."""
+def _forecast_band(order, clear, timely, policy, *, independent_prior=None, share=None, refuse=True):
+    """The fit band. ``share`` moves the clearing interval's two edges; the timely interval keeps the configured ones.
+
+    An ordinal filter (v6 and older) is refused when no cell reaches the minimum; a stated one
+    (``refuse=False``) keeps its first best cell instead.
+    """
     minimum = policy["min_clear_probability"]
     e, g = (minimum, policy["overpowered_gain_margin"]) if share is None else (share["e"], share["g"])
     lo_clear = next((i for i, key in enumerate(order) if clear[key] >= e), None)
     if lo_clear is None:
         # No cell reaches the lower edge: start at the first best cell when it reaches the floor.
         best = max(clear[key] for key in order)
-        if best < minimum:
+        if best < minimum and refuse:
             raise HowHardError("capability filter: no cell reaches the required capability probability; supply a more capable inventory")
         lo_clear = next(i for i, key in enumerate(order) if clear[key] >= best)
     if independent_prior is not None and (share is None or share["d_host"] >= share["d_0"]):
@@ -406,6 +442,50 @@ def _forecast_band(order, clear, timely, policy, *, independent_prior=None, shar
     # Keep both threshold intervals. In the gap, clearing is already saturated
     # and timely clearing falls short of the minimum (or near-best fallback).
     return order[lo_clear:hi_clear+1] + order[lo_timely:hi_timely+1]
+
+
+def stated_band(order, clear, timely, policy, share):
+    """The band of a stated filter: the fit band, cut to the budget at its reliable end. Never refused."""
+    band = _forecast_band(order, clear, timely, policy, share=share, refuse=False)
+    return band[-policy["max_forecast_cells"]:]
+
+
+def stated_order(values, cells):
+    """Weakest first by stated probability. Ties put the lower known effort first, then inventory order."""
+    index = {c["key"]: i for i, c in enumerate(cells)}
+    rank = {c["key"]: EFFORT_ORDER.get(c["effort"], len(EFFORT_ORDER)) for c in cells}
+    return sorted(values, key=lambda k: (values[k], rank[k], index[k]))
+
+
+def reversals(prior, cells):
+    """The cells rated below a lower known effort of their own model: a stated overthinking claim."""
+    known = [c for c in cells if c["effort"] in EFFORT_ORDER]
+    return {c["key"] for c in known
+            if any(d["model"] == c["model"] and EFFORT_ORDER[d["effort"]] < EFFORT_ORDER[c["effort"]]
+                   and prior[d["key"]] > prior[c["key"]] + PROBABILITY_TOLERANCE for d in known)}
+
+
+def stated_worlds(baseline, memory_filters, covered_priors=None):
+    """The expert worlds of a stated filter, and the stored prototype values that entered its own.
+
+    Stored prototype values replace the filter's own for the cells they cover, when they cover
+    some but not all cells and change at least one value.
+    """
+    llm = {k: float(v) for k, v in baseline["P_clear"].items()}
+    prior_sources = None
+    if covered_priors:
+        overrides = {k: float(v) for k, v in covered_priors.items() if k in llm}
+        if overrides and len(overrides) < len(llm) and any(llm[k] != v for k, v in overrides.items()):
+            llm, prior_sources = {**llm, **overrides}, overrides
+    worlds = {"filter:llm": llm}
+    for item in memory_filters:
+        worlds[f"filter:memory:{item['id']}:{item['version']}"] = {k: float(v) for k, v in item["filter"]["P_clear"].items()}
+    return worlds, prior_sources
+
+
+def mixture(worlds, weights):
+    """Each cell's prior: its stated values averaged with the experts' weights."""
+    return {k: math.fsum(weights[e] * worlds[e][k] for e in worlds) for k in worlds["filter:llm"]}
 
 
 def _core(band, policy):
@@ -529,47 +609,15 @@ def aggregate(engine, payload, response, *, observed, covered_priors=None, agent
     from .semantic import normalize_support
     policy = payload["filter_policy"]
     baseline = response["filter"]
-    base_cdf = prior_cdf(baseline, policy)
-    prior_sources = None
-    if covered_priors:
-        overrides = {k: float(v) for k, v in covered_priors.items() if k in base_cdf}
-        if overrides and len(overrides) < len(base_cdf):
-            merged_llm = _pav_along(baseline["order"], {**base_cdf, **overrides})
-            if merged_llm != base_cdf:
-                base_cdf = merged_llm
-                prior_sources = overrides
-    worlds = {"filter:llm": base_cdf}
-    filters = {"filter:llm": deepcopy(baseline)}
-    for item in response["memory_filters"]:
-        key = f"filter:memory:{item['id']}:{item['version']}"
-        filters[key] = deepcopy(item["filter"])
-        worlds[key] = prior_cdf(item["filter"], policy)
+    worlds, prior_sources = stated_worlds(baseline, response["memory_filters"], covered_priors)
     belief = deepcopy(payload["beliefs"])
     belief["experts"] = [e for e in belief["experts"] if e["key"] in worlds]
     normalize_support(belief["experts"])
     weights = {e["key"]: e["weight"] for e in belief["experts"]}
-    # Consensus positions, constrained by the LLM's within-model effort chains.
-    rank = {k: sum(weights[e] * filters[e]["order"].index(k) for e in worlds) for k in baseline["order"]}
-    order = sorted(baseline["order"], key=lambda k: (rank[k], baseline["order"].index(k)))
-    chains = {}
-    for k in baseline["order"]:
-        cell = next(c for c in payload["cells"] if c["key"] == k)
-        chains.setdefault(cell["model"], []).append(k)
-    # Weighted complete orders are consistent for known ordinal efforts; custom
-    # controls retain the baseline's within-model order through a topological merge.
-    order = []
-    while any(chains.values()):
-        model = min((m for m in chains if chains[m]), key=lambda m: (rank[chains[m][0]], baseline["order"].index(chains[m][0])))
-        order.append(chains[model].pop(0))
-    cdf = {k: sum(weights[e]*worlds[e][k] for e in worlds) for k in order}
-    # Isotonic CDF projection by pooled adjacent violators.
-    blocks = []
-    for k in order:
-        blocks.append(([k], cdf[k]))
-        while len(blocks) > 1 and blocks[-2][1] > blocks[-1][1]:
-            b, a = blocks.pop(), blocks.pop()
-            blocks.append((a[0]+b[0], (len(a[0])*a[1]+len(b[0])*b[1])/(len(a[0])+len(b[0]))))
-    cdf = {k: p for group, p in blocks for k in group}
+    prior = mixture(worlds, weights)
+    # Weakest first by the stated values, so the prior is monotone along the order as it stands.
+    order = stated_order(prior, payload["cells"])
+    cdf = {k: prior[k] for k in order}
     obs = deepcopy(observed)
     learned_order = _learn_order(order, cdf, obs, payload["cells"], policy) if obs else order
     cdf = dict(zip(learned_order, [cdf[k] for k in order]))
@@ -579,24 +627,20 @@ def aggregate(engine, payload, response, *, observed, covered_priors=None, agent
     for item, strength in zip(obs, timely_targets):
         item["timely_strength"] = strength
     timely_probabilities, _ = _posterior(learned_order, cdf, obs, policy, targets=timely_targets)
-    independent_prior = baseline if not obs and len(worlds) == 1 and prior_sources is None else None
     # Both edges of the clearing interval follow the share of its failures the asking host catches.
     share = caught_share(caught or {"host": None, "F_all": 0., "C_all": 0., "F_host": 0., "C_host": 0.},
                          payload["constants"]["epsilon"], policy)
-    band = _forecast_band(learned_order, probabilities, timely_probabilities, policy,
-                          independent_prior=independent_prior, share=share)
-    if prior_sources is not None and len(band) > policy["max_forecast_cells"]:
-        # Do not let smaller-inventory prototype priors inflate a valid larger-inventory filter past budget.
-        return aggregate(engine, payload, response, observed=obs, covered_priors=None, agents=agents,
-                         caught=caught, candidates=candidates)
+    band = stated_band(learned_order, probabilities, timely_probabilities, policy, share)
     lo, hi = learned_order.index(band[0]), learned_order.index(band[-1])
     band_keys = set(band)
     observed = {r["key"] for r in obs if r["weight"] > .01}
     by_key = {c["key"]: c for c in payload["cells"]}
+    reversed_keys = reversals(prior, payload["cells"])
     agents = agents or {}
     # The agent label is stored with its cell; None is the one unnamed agent. Only the reserved slots read it.
     rows = [{**{name: by_key[k][name] for name in ("key", "model", "family", "effort")},
              "agent": agents.get(k), "position": i, "classification": _classification(i, lo, hi, k in band_keys),
+             "prior": prior[k], "reversal": k in reversed_keys,
              "P_clear": probabilities[k], "P_timely": timely_probabilities[k],
              "placement": "learned" if k in observed else "prior-only",
              "threshold": "learned" if any(r["weight"] > .01 for r in obs) else "prior-only"}
@@ -658,9 +702,9 @@ def rounded_above_one(state):
 
 def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECISION_FORMAT, constants=None, host=None):
     """Check complete filter coverage and the exact set of prospectively forecast cells."""
-    optional_keys = ["prior_sources"] if isinstance(state, dict) and state.get("format") in (FORMAT, LEGACY_FORMAT_V5) else []
+    optional_keys = ["prior_sources"] if isinstance(state, dict) and state.get("format") in (FORMAT, LEGACY_FORMAT_V6, LEGACY_FORMAT_V5) else []
     allowed_formats = {
-        DECISION_FORMAT: (FORMAT,),
+        DECISION_FORMAT: (FORMAT, LEGACY_FORMAT_V6),
         LEGACY_DECISION_V10: (LEGACY_FORMAT_V5, LEGACY_FORMAT_V4),
         LEGACY_DECISION_V9: (LEGACY_FORMAT_V4, LEGACY_FORMAT_V3),
         LEGACY_DECISION_V8: (LEGACY_FORMAT_V3,),
@@ -670,21 +714,33 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
     if isinstance(state, dict) and "format" in state and state["format"] not in allowed_formats.get(decision_format, ()):
         raise HowHardError("decision.capability.format: unsupported version")
     # v6 adds the host's caught share, the two edges it sets, the core and the reserved cells.
-    host_aware = isinstance(state, dict) and state.get("format") == FORMAT
+    # v7 states a probability for each cell in place of an order with two cut points.
+    host_aware = isinstance(state, dict) and state.get("format") in (FORMAT, LEGACY_FORMAT_V6)
+    stated = isinstance(state, dict) and state.get("format") == FORMAT
     keys(state, ["format", "baseline", "memory_filters", "order", "lower", "upper", "band", "cells", "worlds", "beliefs",
                  "evidence", "policy", "reason", "widening", "disagreements", "refilter_rounds", "reader_usage", "widening_stop", "executed",
                  *(["caught_share", "core", "proven_families", "reserved"] if host_aware else [])],
          optional_keys, where="decision.capability")
-    has_timely = state["format"] in (FORMAT, LEGACY_FORMAT_V5, LEGACY_FORMAT_V4, LEGACY_FORMAT_V3)
-    has_split_band = state["format"] in (FORMAT, LEGACY_FORMAT_V5, LEGACY_FORMAT_V4)
-    has_prototype_priors = state["format"] in (FORMAT, LEGACY_FORMAT_V5)
-    has_agents = state["format"] == FORMAT
+    has_timely = state["format"] in (FORMAT, LEGACY_FORMAT_V6, LEGACY_FORMAT_V5, LEGACY_FORMAT_V4, LEGACY_FORMAT_V3)
+    has_split_band = state["format"] in (FORMAT, LEGACY_FORMAT_V6, LEGACY_FORMAT_V5, LEGACY_FORMAT_V4)
+    has_prototype_priors = state["format"] in (FORMAT, LEGACY_FORMAT_V6, LEGACY_FORMAT_V5)
+    has_agents = host_aware
     validate_policy(state["policy"], host_aware=host_aware)
     cells = [{**c, "key": cell_key(c)} for c in inventory]
     known = {c["key"]: c for c in cells}
-    validate_filter(state["baseline"], cells)
-    # Validate the learned order and outer band endpoints with the same effort constraints.
-    validate_filter({k: state[k] for k in ("order", "lower", "upper")}, cells)
+    check_filter = validate_filter if stated else validate_ordinal_filter
+    check_filter(state["baseline"], cells)
+    if stated:
+        # The learned order covers every cell once; the band's ends delimit it in that order.
+        order = state["order"]
+        if (not isinstance(order, list) or any(not isinstance(k, str) or k not in known for k in order)
+                or len(order) != len(set(order)) or set(order) != set(known)
+                or state["lower"] not in known or state["upper"] not in known
+                or order.index(state["lower"]) > order.index(state["upper"])):
+            raise HowHardError("decision.capability: the order must cover every cell once and contain the band")
+    else:
+        # Validate the learned order and outer band endpoints with the same effort constraints.
+        validate_ordinal_filter({k: state[k] for k in ("order", "lower", "upper")}, cells)
     lo, hi = state["order"].index(state["lower"]), state["order"].index(state["upper"])
     band = state["band"]
     if not isinstance(state["cells"], list) or len(state["cells"]) != len(cells):
@@ -699,6 +755,8 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         cell_fields.insert(7, "P_timely")
     if has_agents:
         cell_fields.append("agent")
+    if stated:
+        cell_fields += ["prior", "reversal"]
     previous = -1.
     previous_timely = -1.
     for i, c in enumerate(state["cells"]):
@@ -712,6 +770,9 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         expected = _classification(i, lo, hi, c["key"] in banded)
         if c["classification"] != expected or c["placement"] not in ("learned", "prior-only") or c["threshold"] not in ("learned", "prior-only"):
             raise HowHardError("decision.capability: inconsistent classification or evidence status")
+        if stated:
+            if number(c["prior"], "capability.prior", nonnegative=True) > 1 or type(c["reversal"]) is not bool:
+                raise HowHardError("decision.capability: a cell's prior must be a probability and its reversal a flag")
         value = number(c["P_clear"], "capability.P_clear", nonnegative=True)
         # Builds before probabilities were held within [0, 1] could store a running sum a few
         # units in the last place above 1; that much is accepted, and nothing more.
@@ -733,7 +794,7 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         key = f"filter:memory:{item['id']}:{item['version']}"
         if (item["id"], item["version"]) not in memories or key in filters:
             raise HowHardError("decision.capability: unknown or duplicate memory")
-        validate_filter(item["filter"], cells)
+        check_filter(item["filter"], cells)
         filters[key] = item["filter"]
     if not isinstance(state["worlds"], dict) or set(state["worlds"]) != set(filters):
         raise HowHardError("decision.capability: inconsistent expert worlds")
@@ -754,8 +815,18 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
                 return False
         return True
 
-    if not (matches_priors(linear_prefix=not has_split_band)
-            or (state["format"] == LEGACY_FORMAT_V1 and matches_priors(linear_prefix=True, linear_tail=True))):
+    if stated:
+        covered = state.get("prior_sources")
+        if covered is not None and (not isinstance(covered, dict) or not covered or len(covered) >= len(cells)
+                                    or any(k not in known or number(v, "capability.prior_sources", nonnegative=True) > 1
+                                           for k, v in covered.items())
+                                    or all(state["baseline"]["P_clear"][k] == v for k, v in covered.items())):
+            raise HowHardError("decision.capability: invalid stored prototype priors")
+        expected_worlds, _ = stated_worlds(state["baseline"], state["memory_filters"], covered)
+        if state["worlds"] != expected_worlds:
+            raise HowHardError("decision.capability: prior probabilities do not match the filter")
+    elif not (matches_priors(linear_prefix=not has_split_band)
+              or (state["format"] == LEGACY_FORMAT_V1 and matches_priors(linear_prefix=True, linear_tail=True))):
         raise HowHardError("decision.capability: prior probabilities do not match the filter")
     weights, seen = 0., set()
     for e in state["beliefs"]["experts"]:
@@ -767,8 +838,19 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         number(e["log_score"], "capability expert log score")
     if seen != set(filters) or abs(weights-1) > 1e-6:
         raise HowHardError("decision.capability: expert weights must cover priors and sum to one")
+    if stated:
+        from .evidence import close
+        prior = mixture(state["worlds"], {e["key"]: e["weight"] for e in state["beliefs"]["experts"]})
+        if any(not close(c["prior"], prior[c["key"]]) for c in state["cells"]):
+            raise HowHardError("decision.capability: a cell's prior is not its stated values averaged by the experts")
+        stored_prior = {c["key"]: c["prior"] for c in state["cells"]}
+        reversed_keys = reversals(stored_prior, cells)
+        if any(c["reversal"] != (c["key"] in reversed_keys) for c in state["cells"]):
+            raise HowHardError("decision.capability: reversal flags do not follow from the stated values")
+        if not state["evidence"] and state["order"] != stated_order(stored_prior, cells):
+            raise HowHardError("decision.capability: with no evidence the order is the stated values, weakest first")
     # v6 observations are the request's scored candidates; older formats keep their packaged bound.
-    has_candidates = state["format"] == FORMAT
+    has_candidates = host_aware
     max_evidence = (
         len(semantic["evidence_candidates"]["candidates"])
         if has_candidates
@@ -835,8 +917,10 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         clear = {c["key"]: c["P_clear"] for c in state["cells"]}
         timely = {c["key"]: c["P_timely"] for c in state["cells"]}
         share = _recomputed_share(state, constants, host) if host_aware else None
-        if band != _forecast_band(state["order"], clear, timely, state["policy"], independent_prior=independent_prior,
-                                  share=share):
+        expected_band = (stated_band(state["order"], clear, timely, state["policy"], share) if stated else
+                         _forecast_band(state["order"], clear, timely, state["policy"],
+                                        independent_prior=independent_prior, share=share))
+        if band != expected_band:
             raise HowHardError("decision.capability: band does not match the frozen probabilities")
     if host_aware:
         # The core, the reserved cells and the cells that get the first forecasts all follow from the band.
@@ -875,7 +959,8 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         raise HowHardError("decision.capability.widening_stop: expected one of " + ", ".join(WIDENING_STOPS))
     if len(forecasted) > state["policy"]["max_forecast_cells"]:
         raise HowHardError("decision.capability: forecast budget exceeded")
-    if type(state["refilter_rounds"]) is not int or state["refilter_rounds"] not in (0, 1):
+    # A stated band is cut to the budget, so a v7 block never re-filters.
+    if type(state["refilter_rounds"]) is not int or state["refilter_rounds"] not in ((0,) if stated else (0, 1)):
         raise HowHardError("decision.capability: invalid re-filter count")
     baseline = semantic["worlds"]["llm"]
     actual = {(c["family"], c["effort"]) for c in baseline}

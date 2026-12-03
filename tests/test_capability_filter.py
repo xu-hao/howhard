@@ -11,6 +11,7 @@ from howhard import Engine
 from howhard.decisions import load
 from howhard.report import report
 from howhard.validation import HowHardError
+from stated_filters import from_ordinal
 
 
 def inventory(count):
@@ -22,8 +23,14 @@ def filtering(request, lower=0, upper=None, order=None):
         return {"memory_filters": [], "reason": "Materialized task-specific fit band"}
     order = order or [c["key"] for c in request["cells"]]
     upper = min(len(order) - 1, lower + 3) if upper is None else upper
-    return {"filter": {"order": order, "lower": order[lower], "upper": order[upper]},
+    return {"filter": from_ordinal(order, order[lower], order[upper], request["filter_policy"]),
             "memory_filters": [], "reason": "Synthetic task-specific fit band"}
+
+
+def stated_order_of(response):
+    """The filter's cells, weakest first by stated value (the scenarios state no ties)."""
+    values = response["filter"]["P_clear"]
+    return sorted(values, key=values.get)
 
 
 def forecasts(request, silent=.01, clean=None):
@@ -107,38 +114,16 @@ def test_unbounded_inventory_runs_both_stages_and_validates_receipt(tmp_path, co
     assert receipt["format"] == "howhard-decision-v11"
 
 
-@pytest.mark.parametrize("defect", ["missing", "duplicate", "unknown", "empty"])
-def test_invalid_filter_refused_before_forecasting(tmp_path, defect):
-    engine = Engine(directory=tmp_path)
-    pending = start(engine, inventory(5))
-    response = filtering(pending["baseline_request"])
-    order = response["filter"]["order"]
-    if defect == "missing":
-        order.pop()
-    elif defect == "duplicate":
-        order[-1] = order[0]
-    elif defect == "unknown":
-        order[-1] = "unknown-cell"
-    else:
-        response["filter"].update(lower=order[-1], upper=order[0])
-    with pytest.raises(HowHardError, match="filter"):
-        engine.decide(pending["request_id"], response)
-    from howhard.payload_store import decision_ids
-    assert decision_ids(engine.config) == []
-
-
-def test_oversized_band_gets_one_refilter_then_fails_without_truncation(tmp_path):
+def test_an_oversized_stated_band_is_cut_to_the_budget_without_a_refilter(tmp_path):
     engine = Engine(directory=tmp_path)
     pending = start(engine, inventory(33))
-    response = filtering(pending["baseline_request"], 0, 32)
-    retry = engine.decide(pending["request_id"], response)
-    assert retry["stage"] == "filter" and retry["refilter_round"] == 1
-    assert len(retry["baseline_request"]["cells"]) == 33
-    with pytest.raises(HowHardError, match="max_forecast_cells.*tighter"):
-        engine.decide(retry["request_id"], response)
-    # A valid re-filter keeps its entire requested band, beside the two reserved cells.
-    result = finish(engine, engine.decide(retry["request_id"], filtering(retry["baseline_request"], 9, 11)))
-    assert len(result["capability"]["band"]) == 3 and len(result["cells"]) == 5
+    band = engine.decide(pending["request_id"], filtering(pending["baseline_request"], 0, 32))
+    state = band["capability"]
+    assert band["stage"] == "forecast" and band["refilter_round"] == 0
+    # The cells nearest the reliable end stay; the weakest of the stated fit cells are cut.
+    assert state["band"] == state["order"][-state["policy"]["max_forecast_cells"]:]
+    result = finish(engine, band)
+    load(engine.config, result["decision_id"])
 
 
 def test_widening_requests_only_next_stronger_cells_and_selects_forecasted_one(tmp_path):
@@ -225,10 +210,11 @@ def test_cross_model_order_is_learned_locally_and_can_reverse_for_another_task(t
     pending = start(engine, inventory(3))
     response = filtering(pending["baseline_request"], 0, 2)
     state = engine.decide(pending["request_id"], response)["capability"]
-    assert state["order"].index(response["filter"]["order"][0]) > state["order"].index(response["filter"]["order"][1])
+    stated = stated_order_of(response)
+    assert state["order"].index(stated[0]) > state["order"].index(stated[1])
     other = engine.prepare("task", "Write a poem", native_candidates=inventory(3))
     other_response = filtering(other["baseline_request"], 0, 2)
-    assert engine.decide(other["request_id"], other_response)["capability"]["order"] == other_response["filter"]["order"]
+    assert engine.decide(other["request_id"], other_response)["capability"]["order"] == stated_order_of(other_response)
 
 
 def test_one_observation_updates_both_readers_and_reports_disagreement(tmp_path):
@@ -272,22 +258,24 @@ def test_memory_cut_adjustments_participate_with_tempered_weights(tmp_path):
     assert len(state["band"]) > 1
     assert {e["key"]: e["weight"] for e in state["beliefs"]["experts"]} == {
         "filter:llm": pytest.approx(.8), f"filter:memory:{memory['id']}:{memory['version']}": pytest.approx(.2)}
-    assert state["baseline"]["upper"] != state["memory_filters"][0]["filter"]["upper"]
+    assert state["baseline"]["P_clear"] != state["memory_filters"][0]["filter"]["P_clear"]
 
 
-def test_known_effort_order_is_validated_while_custom_control_order_is_prior_only(tmp_path):
+def test_a_reversed_known_effort_is_accepted_while_custom_controls_follow_their_stated_values(tmp_path):
     engine = Engine(directory=tmp_path)
     cells = [{"model": "fixture/worker", "effort": e} for e in ("low", "high")]
     pending = start(engine, cells)
     supplied = {c["effort"]: c["key"] for c in pending["baseline_request"]["cells"]}
-    wrong = [supplied["high"], supplied["low"]]
-    with pytest.raises(HowHardError, match="ordinal"):
-        engine.decide(pending["request_id"], filtering(pending["baseline_request"], 0, 1, wrong))
+    # More effort can overthink: a high effort stated below a low one is kept, and marked.
+    reversed_order = [supplied["high"], supplied["low"]]
+    state = engine.decide(pending["request_id"], filtering(pending["baseline_request"], 0, 1, reversed_order))["capability"]
+    assert state["order"] == reversed_order
+    assert {c["effort"]: c["reversal"] for c in state["cells"]} == {"high": True, "low": False}
     other = start(engine, [{"model": "fixture/custom", "effort": e} for e in ("fast", "deep")])
     order = [c["key"] for c in reversed(other["baseline_request"]["cells"])]
     state = engine.decide(other["request_id"], filtering(other["baseline_request"], 0, 1, order))["capability"]
     assert state["order"] == order
-    assert all(c["placement"] == "prior-only" for c in state["cells"])
+    assert all(c["placement"] == "prior-only" and not c["reversal"] for c in state["cells"])
 
 
 @pytest.mark.parametrize("field,value", [("max_forecast_cells", 0), ("widening_rounds", -1),
@@ -346,19 +334,23 @@ def test_related_evidence_can_reorder_observed_models_across_unseen_cells(tmp_pa
     pending = start(engine, inventory(5))
     response = filtering(pending["baseline_request"], 0, 4)
     state = engine.decide(pending["request_id"], response)["capability"]
-    a, b = response["filter"]["order"][0], response["filter"]["order"][3]
+    a, b = stated_order_of(response)[0], stated_order_of(response)[3]
     assert state["order"].index(a) > state["order"].index(b)
     assert next(c for c in state["cells"] if c["model"] == "fixture/model-001")["placement"] == "prior-only"
 
 
-def test_posterior_does_not_label_a_known_underpowered_strongest_cell_as_fit(tmp_path):
+def test_an_inventory_known_to_be_underpowered_keeps_its_best_cell_instead_of_refusing(tmp_path):
     engine = Engine(directory=tmp_path, retrieval=SimilarityDouble())
     for i in range(8):
         engine.observe("task", "fixture/model-002", "high", "silent", native=True,
                        task_text="Repair rollback", cause="capability", id=f"too-hard-{i}")
     pending = start(engine, inventory(3))
-    with pytest.raises(HowHardError, match="no cell.*capability"):
-        engine.decide(pending["request_id"], filtering(pending["baseline_request"], 0, 2))
+    band = engine.decide(pending["request_id"], filtering(pending["baseline_request"], 0, 2))
+    state = band["capability"]
+    best = max(state["cells"], key=lambda c: (c["P_clear"], -c["position"]))
+    assert band["stage"] == "forecast"
+    assert best["P_clear"] < state["policy"]["min_clear_probability"]
+    assert state["band"] == [best["key"]]
 
 
 def failed_at(tmp_path, cell):
@@ -398,21 +390,19 @@ def test_unreliable_inventory_cuts_band_at_best_attained_probability_not_invento
     load(engine.config, result["decision_id"])
 
 
-def test_learned_band_genuinely_wider_than_budget_still_refilters_then_refuses(tmp_path):
+def test_a_learned_band_wider_than_the_budget_is_cut_at_its_reliable_end(tmp_path):
     cells = inventory(40)
     engine = failed_at(tmp_path, cells[0])
     pending = start(engine, cells)
-    wide = filtering(pending["baseline_request"], 0, 39)
-    retry = engine.decide(pending["request_id"], wide)
-    assert retry["stage"] == "filter" and retry["refilter_round"] == 1
-    with pytest.raises(HowHardError, match="max_forecast_cells.*tighter"):
-        engine.decide(retry["request_id"], wide)
-    # A tighter prior narrows this posterior's band within the budget.
-    narrow = engine.decide(retry["request_id"], filtering(retry["baseline_request"], 0, 5))
-    state = narrow["capability"]
-    assert narrow["stage"] == "forecast"
-    assert max(c["P_clear"] for c in state["cells"]) < state["policy"]["reliability_probability"]
-    assert len(state["band"]) <= state["policy"]["max_forecast_cells"]
+    band = engine.decide(pending["request_id"], filtering(pending["baseline_request"], 0, 39))
+    state = band["capability"]
+    policy = state["policy"]
+    assert band["stage"] == "forecast" and band["refilter_round"] == 0
+    assert len(state["band"]) == policy["max_forecast_cells"]
+    assert max(c["P_clear"] for c in state["cells"]) < policy["reliability_probability"]
+    # The cell just below the band also reaches the lower edge: it was cut for the budget.
+    below = state["cells"][state["order"].index(state["band"][0]) - 1]
+    assert below["P_clear"] >= state["caught_share"]["e"]
 
 
 def test_overpowered_tail_band_stays_bounded_across_inventory_sizes(tmp_path):
@@ -430,19 +420,19 @@ def test_overpowered_tail_band_stays_bounded_across_inventory_sizes(tmp_path):
 
 
 @pytest.mark.parametrize("case", ["underpowered-prefix", "split-thresholds"])
-def test_large_learned_band_accepts_a_tight_refilter(tmp_path, monkeypatch, case):
+def test_large_inventory_bands_keep_an_underpowered_prefix_and_split_thresholds(tmp_path, monkeypatch, case):
     from howhard import capability, evidence
 
     cells = [{"model": f"agent-{i // 14}/model-{i:03d}", "effort": "high"} for i in range(56)]
     if case == "underpowered-prefix":
         samples = [(28, 600, 600, .9)] * 2
-        tighter = (35, 39)
+        bounds = (35, 39)
     else:
         # Preserve the relative positions of the slow and timely observations through
         # order learning by making them two ordered efforts of the same model.
         cells[39] = {"model": cells[55]["model"], "effort": "medium"}
         samples = [(39, 9000, 800, .95)] * 2 + [(55, 4400, 4200, .32)]
-        tighter = (39, 43)
+        bounds = (35, 45)
     order = [capability.cell_key(cell) for cell in cells]
     # Synthetic scored candidates of today with the given similarity, and the capability
     # observations the reader makes of them, each with a forecast of its active time.
@@ -463,11 +453,7 @@ def test_large_learned_band_accepts_a_tight_refilter(tmp_path, monkeypatch, case
 
     engine = Engine(directory=tmp_path)
     pending = start(engine, cells)
-    band = engine.decide(pending["request_id"], filtering(pending["baseline_request"], 35, 45, order))
-    if band["stage"] == "filter":
-        assert band["refilter_round"] == 1
-        assert len(band["baseline_request"]["cells"]) == 56
-        band = engine.decide(band["request_id"], filtering(band["baseline_request"], *tighter, order))
+    band = engine.decide(pending["request_id"], filtering(pending["baseline_request"], *bounds, order))
 
     assert band["stage"] == "forecast"
     result = finish(engine, band)
@@ -525,7 +511,7 @@ def _rewrite_stored_receipt(engine, decision_id, mutator):
 
 def test_frozen_capability_receipts_validate_replay_and_observe(tmp_path, monkeypatch, capsys):
     from howhard.cli import main
-    from legacy_receipts import legacy_capability_prior, to_v7, with_capability_v3, without_reserved_slots
+    from legacy_receipts import legacy_capability_prior, to_capability_v6, to_v7, with_capability_v3, without_reserved_slots
     monkeypatch.chdir(tmp_path)
     without_reserved_slots(tmp_path)
     cells = inventory(8)  # lower=1, upper=3 -> after_count = 4 >= 3
@@ -586,6 +572,8 @@ def test_frozen_capability_receipts_validate_replay_and_observe(tmp_path, monkey
         receipt.update(legacy)
 
     v3_id, _ = _rewrite_stored_receipt(engine, current_id, to_decision_v9_with_capability_v3)
+    # A v11 receipt whose capability block is v6, an order with two cut points, still loads.
+    v6_id, _ = _rewrite_stored_receipt(engine, mint_with_memory(), lambda r: r.update(to_capability_v6(r)))
 
     # Load and replay legacy capability formats in their respective decision formats.
     loaded_linear = load(engine.config, linear_v1_id)
@@ -598,7 +586,10 @@ def test_frozen_capability_receipts_validate_replay_and_observe(tmp_path, monkey
     assert loaded_v3["format"] == "howhard-decision-v9"
     assert loaded_v3["capability"]["format"] == "howhard-capability-v3"
     assert current["format"] == "howhard-decision-v11"
-    assert current["capability"]["format"] == "howhard-capability-v6"
+    assert current["capability"]["format"] == "howhard-capability-v7"
+    loaded_v6 = load(engine.config, v6_id)
+    assert (loaded_v6["format"], loaded_v6["capability"]["format"]) == ("howhard-decision-v11", "howhard-capability-v6")
+    assert loaded_v6["capability"]["baseline"].keys() == {"order", "lower", "upper"}
     assert loaded_v3["capability"]["worlds"]["filter:llm"] != current["capability"]["worlds"]["filter:llm"]
 
     # CLI observe --decision and positional observe succeed across all four receipts.
@@ -612,8 +603,10 @@ def test_frozen_capability_receipts_validate_replay_and_observe(tmp_path, monkey
     capsys.readouterr()
     assert main(["observe", v3_id, "clean", "--id", "obs-v3", "--json"]) == 0
     capsys.readouterr()
+    assert main(["observe", v6_id, "clean", "--id", "obs-v6", "--json"]) == 0
+    capsys.readouterr()
 
-    # CLI context + belief replay and report succeed on a store containing all four receipts.
+    # CLI context + belief replay and report succeed on a store containing all five receipts.
     assert main(["context", "task", "--text", "Follow-up rollback", "--candidates", str(candidates_file), "--json"]) == 0
     ctx_out = json.loads(capsys.readouterr().out)
     assert ctx_out["stage"] == "filter"
@@ -622,11 +615,11 @@ def test_frozen_capability_receipts_validate_replay_and_observe(tmp_path, monkey
     beliefs = engine.memory_beliefs()
     assert beliefs["unscored_runs"] == 0
     by_expert = {e["key"]: e for e in beliefs["experts"]}
-    assert by_expert["filter:llm"]["evidence_count"] == 4
+    assert by_expert["filter:llm"]["evidence_count"] == 5
 
     assert main(["report", "--json"]) == 0
     rep_out = json.loads(capsys.readouterr().out)
-    assert len(rep_out["filter_quality"]["executions"]) == 4
+    assert len(rep_out["filter_quality"]["executions"]) == 5
 
     # Tampered worlds on v1 (corrupted probability or mixed linear/geometric across experts) are rejected.
     tampered_v1 = deepcopy(loaded_linear)

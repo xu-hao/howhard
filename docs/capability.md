@@ -5,14 +5,27 @@ capability-fit band over the full inventory. The fine reader forecasts clean/lou
 outcomes, tokens and time only for that band. One `observe` row supplies both readers;
 there is no separate fitness ledger or feedback command.
 
-## An order for this task
+## Stated probabilities for this task
 
-Each decision starts with an independent LLM prior: a complete order of opaque cell
-keys, weakest to strongest **for this task and project**, plus inclusive lower and
-upper fit cut points. A model may rank differently for debugging and writing. No
-universal model leaderboard is fitted or reused. Within a model, known efforts follow
-`low < medium < high < xhigh < max < ultra`; custom controls retain the prior's
-within-model order. Cross-model placements can change with related execution evidence.
+Each decision starts with an independent LLM prior: for every opaque cell key, the
+probability that the cell finishes **this task in this project** cleanly, without a
+capability failure. These are estimates on the probability scale, not ranks, so they can
+be checked against outcomes: of the cells stated at 0.9, about nine in ten should clear.
+A model may be rated differently for debugging and writing. No universal model
+leaderboard is fitted or reused. The task's order is the cells sorted by stated value,
+weakest first. Cross-model placements can change with related execution evidence.
+
+Effort order is a heuristic, not a rule. Within a model, more effort usually clears at
+least as often, but it can overthink and do worse, so a filter may rate a higher effort
+below a lower one when the task invites overthinking. Such a reversal is accepted and
+kept in the order, and the receipt marks the reversed cell with `reversal: true` so that
+outcomes can confirm or refute it. Where nothing else decides, the heuristic applies:
+equal stated values put the lower known effort (`low < medium < high < xhigh < max <
+ultra`) first, then follow inventory order.
+
+For example, stated values of 0.80 for `a/high`, 0.60 for `a/xhigh` and 0.95 for
+`b/high` give the order `a/xhigh`, `a/high`, `b/high`, and `a/xhigh` is marked as a
+reversal. With 0.70 for both efforts of `a`, `a/high` comes first and nothing is marked.
 
 Threshold-clearing probability `P_clear` is monotone along this decision's order.
 It is the posterior probability that the task's threshold lies at or below the cell:
@@ -134,28 +147,34 @@ along the order, the configured edges give cells 2 to 6: 0.55 is the first value
 0.811 or more, and 0.985 is the first reliable cell within 0.0117 of 0.99.
 
 If no cell reaches `e`, the band starts at the first cell with the highest `P_clear`,
-provided that value reaches `min_clear_probability`. Otherwise the request is refused.
-`e` and `g` move the clearing interval only. The timely interval, the prior CDF below
-and the filter synthesized from prototype priors keep the configured values.
+even when that value is below `min_clear_probability`: an inventory that cannot clear
+the task is routed to its best cell and left to the
+{ref}`admission tiers <admission-tiers>`, not refused. (Capability v6 and older
+receipts refused it.) `e` and `g` move the clearing interval only; the timely interval
+keeps the configured values.
 
 ## Similarity-weighted censored observations
 
 The required capability is a discrete latent threshold with a possible value beyond
-the strongest supplied cell. Each expert's cut points define a smoothed prior CDF.
-At the position just before the lower cut the CDF is `0.8 * min_clear_probability`.
-It halves with every further step toward weaker cells, so a long prefix does not
-spread prior mass across distant weak cells. The upper fit position reaches
-`reliability_probability`. The overpowered tail's gain stays below
-`overpowered_gain_margin` and is concentrated geometrically near the upper cut.
-With no execution evidence or memory adjustment, the result retains the independent
-prior's order, and its cuts exactly when the host's caught share is at or above `d_0`.
-Below `d_0` the band is computed from the prior's probabilities like any other band.
+the strongest supplied cell. Each cell's prior `P_clear` is its stated value averaged
+over the experts with the existing tempered log-score weights: the independent filter
+(`filter:llm`) and each versioned memory adjustment (`filter:memory:ID:VERSION`).
+Sorting by that average makes the prior monotone along the order, so it is the prior
+CDF of the threshold directly; no value comes from a cell's position. With no execution
+evidence the posterior is this prior exactly, and the band is cut from the stated values.
+The threshold reader applies the execution likelihood once to the averaged prior; it
+does not compete as a second independent learner.
 
-The existing tempered log-score weights mix the independent and versioned-memory
-prior CDFs. Consensus ranks preserve each model's effort chain. A pooled adjacent
-violators projection makes the mixed CDF monotone. The threshold reader then applies
-the execution likelihood once to this mixed prior; it does not compete as a second
-independent learner.
+For example, with eight cells stated at 0.05, 0.20, 0.45, 0.55, 0.70, 0.85, 0.92 and
+0.95 and no failed run on record, the band is cells 4 to 7: 0.55 is the first value at
+0.5 or more, 0.92 is the first reliable cell and is within 0.05 of 0.95. The weakest
+cell keeps its stated 0.05.
+
+Capability v6 and older receipts derived the prior from an order with two cut points
+(`prior_cdf`): `0.8 * min_clear_probability` just below the lower cut, halving with
+every further step, evenly spaced from `reliability_probability - 0.2` up to
+`reliability_probability` across the cut points, and a geometric tail above them. That
+derivation is kept only to check those receipts.
 
 For a clean run at position c, the noisy likelihood is `1-noise` for thresholds at or
 below c and `noise` above it. Loud/silent outcomes reverse that likelihood. Each
@@ -203,14 +222,15 @@ accounting and audit, but are excluded from threshold likelihoods and timely-cle
 updates rather than being recorded as `loud` model failures.
 
 Cross-model order updates use the same marginal threshold likelihood with an initial
-normalized order-distance penalty. Deterministic improving cross-model swaps preserve effort
-chains. This is approximate task-local posterior/MAP search, not exact inference over
-all permutations. Observed placements can swap across unseen cells while preserving
-each model's effort chain. Only actual executions contribute likelihoods. If a precedent's
+normalized order-distance penalty. Deterministic improving cross-model swaps preserve each
+model's effort chain as the stated values order it, reversals included. This is
+approximate task-local posterior/MAP search, not exact inference over all permutations.
+Observed placements can swap across unseen cells while preserving each model's effort
+chain. Only actual executions contribute likelihoods. If a precedent's
 executed cell is absent, the reader does not guess an equivalent identity/control.
 
 New cells have `placement=prior-only`: their initial position comes from the task's
-LLM prior. They can still receive `threshold=learned` because observations at other
+stated value. They can still receive `threshold=learned` because observations at other
 positions inform the shared task threshold. A receipt distinguishes these sources.
 This transfer is conditional on the proposed placement; it is not an observed outcome
 for the new cell.
@@ -222,25 +242,30 @@ prototypes in `payloads.sqlite3` and returns `stage=filter` with the full valida
 inventory, the memory reader `request`, and either a clean `baseline_request` (when at
 least one inventory cell lacks prototype Stage-1 coverage, conditioned on the
 prototype's synthesized representative task and context) or `baseline_request: null`
-(when every inventory cell already has a materialized `P_clear` prior or
+(when every inventory cell already has a stored stated value or
 `capability_weight >= 0.5` on matched prototypes, pre-populating `no_memory_filter`).
 When `baseline_request` is non-null, the independent response is:
 
 ```json
-{"filter": {"order": ["cell:key-a", "cell:key-b"], "lower": "cell:key-a", "upper": "cell:key-b"}, "reason": "Task-specific prior"}
+{"filter": {"P_clear": {"cell:key-a": 0.35, "cell:key-b": 0.9}}, "reason": "Task-specific estimates"}
 ```
 
-The actual keys come from the request. On a partial prototype hit where new unseen
-models join already-covered models, previously covered cells preserve their materialized
-prior `P_clear` while unseen cells take `prior_cdf(filter)`, projected monotone along
-the merged order. When `baseline_request` is `null`, omit `filter` (or pass the unchanged
-`no_memory_filter`) and submit `{memory_filters, reason}`; passing `--auto-decide` to
-`context` advances warm stages automatically when no active editable semantic memories
-exist. Before submitting to `decide`, add
+The actual keys come from the request; every key gets exactly one probability in
+[0, 1]. A prototype stores the stated value of each cell it was asked about, with
+`source: "stated"`. On a partial prototype hit where new unseen models join
+already-covered models, previously covered cells take their stored values, averaged by
+match weight, while unseen cells take the new filter's values. A fully covered request
+pre-populates `no_memory_filter` with the stored values; a cell with no stored value but
+`capability_weight >= 0.5` takes its runs' clean rate, `(clean + 0.88) / (weight + 1)`.
+Values that builds before stated filters derived from list position are not read; the
+next filter for that cell replaces them. When `baseline_request` is `null`, omit
+`filter` (or pass the unchanged `no_memory_filter`) and submit `{memory_filters,
+reason}`; passing `--auto-decide` to `context` advances warm stages automatically when
+no active editable semantic memories exist. Before submitting to `decide`, add
 `memory_filters: []` or up to eight `{id, version, filter}` adjustments grounded in
-retrieved active memories. Each adjustment supplies a complete order and cut points;
-it can move a boundary or move a particular cell. Missing, duplicate or unknown keys,
-nonordinal known efforts, reversed cuts and empty bands are refused.
+retrieved active memories. Each adjustment states a complete `P_clear` map; it can raise
+or lower particular cells. Missing or unknown keys, values outside [0, 1] or that are not
+numbers, and filters in the older order-and-cut-points shape are refused.
 
 `decide` applies the learned filter and returns a new `stage=forecast` request ID.
 A forecast cell is covered at Stage 2 when a matched prototype stores a usable forecast
@@ -263,11 +288,12 @@ warm prototypes fully covered under the request's host when no active editable m
 exist.
 
 The inventory has no count limit. `max_forecast_cells` is a budget for fine forecasts,
-not an inventory cap. If the learned band exceeds it, `decide` returns one re-filter
-request with the full inventory. A second oversized band errors and asks for a tighter
-filter. Both threshold intervals remain intact when the gap is omitted. If the
-posterior puts every cell below `min_clear_probability`, it refuses routing and asks
-for a more capable inventory.
+not an inventory cap. A band longer than the budget keeps its `max_forecast_cells` cells
+nearest the reliable end, its strongest cells, and drops the weakest; nothing is asked
+again and nothing is refused. For example, twenty cells stated from 0.50 to 0.86 in
+steps of 0.02 and one at 0.95 make a band of all twenty; with the default budget of 12
+it keeps the twelve strongest. The pending response's `refilter_round` is always 0.
+(Capability v6 and older asked for one re-filter of an oversized band and then refused.)
 
 (reserved-slots)=
 ### Reserved forecast slots
@@ -357,28 +383,37 @@ never ran contribute no outcome. Reported rates are descriptive diagnostics.
 Configuration defaults and validation are in [configuration](configuration.md).
 Decision v11 receipts freeze the full filter, expert priors, task-specific order,
 clearing and timely-clearing probabilities, band, widening, disagreements, fine
-forecasts, and accepted-result selection. Newly aggregated capability blocks use
-`howhard-capability-v6`, supporting materialized prototype priors, mixed seen/unseen
-`prior_sources` PAV projection, geometric prior mass outside both cuts, observations
-drawn from the receipt's scored evidence candidates with weights that are recomputed on
-load, and a band checked against the frozen probabilities. It also stores
-`caught_share` (the asking host's name, `F_all`, `C_all`, `F_host`, `C_host`, `d_0`,
-`d_all`, `d_host`, `e` and `g`), the `core`, the `proven_families` (the families with
-a candidate run) and each `reserved` cell with its `reason` (`unproven-family` or
-`missing-agent`) and `bar`. On load the caught shares and both edges are recomputed
-from the recorded `F` and `C`, which are taken as recorded, and the band, the core,
-the reserved cells and the widening order are recomputed from them; forecasts must
-cover exactly the core, the reserved cells, the band cells that took unfilled slots
-and the widening cells. A receipt whose band, core or reserved cells do not follow
-from its stored numbers is refused. Each of its cells
-also stores the candidate's {ref}`agent label <host-and-agent-names>` (`null` when
-unnamed), which must match the receipt's inventory and does not affect the order, the
-probabilities or the band; it decides only which agents the reserved slots count as
-missing. A stored `P_clear` or `P_timely` may exceed 1 by at most `1e-10`, the rounding
-a running sum can leave in a receipt stored before probabilities were held within
-[0, 1]; a larger value is refused.
+forecasts, and accepted-result selection.
 
-Receipts older than v11 keep their own capability blocks
+Newly aggregated capability blocks use `howhard-capability-v7`. Its `baseline` and each
+memory adjustment are stated `{P_clear: {key: probability}}` maps, and `worlds` holds the
+values each expert gave, with stored prototype values in place of the filter's own for
+the cells listed in `prior_sources`. Each cell also stores `prior`, its values averaged
+by the experts' weights, and `reversal`. On load the worlds, each cell's `prior` and
+`reversal`, the order (when there is no evidence) and the band, cut to the budget, are
+recomputed and must match. Decision v11 receipts written by earlier builds carry
+`howhard-capability-v6` blocks and still load: their filters are an order with two cut
+points, their prior follows `prior_cdf`, and mixed seen and unseen `prior_sources` are
+projected monotone along the order.
+
+Both v7 and v6 blocks store observations drawn from the receipt's scored evidence
+candidates, with weights that are recomputed on load, and a band checked against the
+frozen probabilities. They also store `caught_share` (the asking host's name, `F_all`,
+`C_all`, `F_host`, `C_host`, `d_0`, `d_all`, `d_host`, `e` and `g`), the `core`, the
+`proven_families` (the families with a candidate run) and each `reserved` cell with its
+`reason` (`unproven-family` or `missing-agent`) and `bar`. On load the caught shares and
+both edges are recomputed from the recorded `F` and `C`, which are taken as recorded,
+and the band, the core, the reserved cells and the widening order are recomputed from
+them; forecasts must cover exactly the core, the reserved cells, the band cells that
+took unfilled slots and the widening cells. A receipt whose band, core or reserved cells
+do not follow from its stored numbers is refused. Each cell also stores the candidate's
+{ref}`agent label <host-and-agent-names>` (`null` when unnamed), which must match the
+receipt's inventory and does not affect the order, the probabilities or the band; it
+decides only which agents the reserved slots count as missing. A stored `P_clear` or
+`P_timely` may exceed 1 by at most `1e-10`, the rounding a running sum can leave in a
+receipt stored before probabilities were held within [0, 1]; a larger value is refused.
+
+Receipts older than v11 keep their own capability blocks, all of them ordinal
 ({ref}`older receipts <frozen-formats>`): decision v10 receipts use
 `howhard-capability-v5`, a block without agent labels, caught share, core or reserved
 cells, whose band uses the configured edges and whose forecasts cover exactly the band

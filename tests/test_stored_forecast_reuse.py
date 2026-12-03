@@ -527,7 +527,8 @@ def test_stage_one_filter_is_the_same_when_every_run_and_forecast_is_the_unnamed
     cells = [{"model": model, "effort": effort, "usd_per_mtok": price}
              for model, price in (("fixture/small", 0.4), ("fixture/large", 1.2)) for effort in ("low", "high")]
     engine = Engine(directory=tmp_path, llm=SpyLLM(), retrieval=TopicSimilarityDouble())
-    engine.pick("task", "Repair rollback boundary", native_candidates=cells, seed=7)
+    first = engine.pick("task", "Repair rollback boundary", native_candidates=cells, seed=7)
+    stated_first = {(c["model"], c["effort"]): c["prior"] for c in load(engine.config, first["decision_id"])["capability"]["cells"]}
     runs = [("fixture/small", "low", "loud"), ("fixture/small", "low", "clean"), ("fixture/small", "high", "clean"),
             ("fixture/large", "low", "clean"), ("fixture/extra", "high", "clean"), ("fixture/extra", "high", "clean"),
             ("fixture/extra", "high", "silent")]
@@ -540,12 +541,11 @@ def test_stage_one_filter_is_the_same_when_every_run_and_forecast_is_the_unnamed
     pending = engine.prepare("task", "Repair rollback boundary regression", native_candidates=wider)
     assert pending["stage"] == "filter" and pending["baseline_request"] is None
     names = {c["key"]: (c["model"], c["effort"]) for c in pending["request"]["cells"]}
-    synthesized = pending["request"]["no_memory_filter"]
-    # The filter this state gave before stored forecasts were kept per host.
-    assert [names[key] for key in synthesized["order"]] == [
-        ("fixture/large", "low"), ("fixture/large", "high"), ("fixture/small", "low"),
-        ("fixture/extra", "high"), ("fixture/small", "high")]
-    assert (names[synthesized["lower"]], names[synthesized["upper"]]) == (("fixture/large", "low"), ("fixture/small", "high"))
+    stated = {names[key]: value for key, value in pending["request"]["no_memory_filter"]["P_clear"].items()}
+    # The four cells the first filter rated keep its stated values; the new cell takes the smoothed
+    # clean rate of its three runs, (capability_clean + 0.88) / (capability_weight + 1).
+    assert {cell: stated[cell] for cell in stated_first} == pytest.approx(stated_first)
+    assert stated[("fixture/extra", "high")] == pytest.approx(0.7157651530539477)
 
 
 def cell_stats(engine):
