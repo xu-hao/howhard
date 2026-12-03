@@ -33,6 +33,13 @@
     [capability contract](https://github.com/xu-hao/howhard/blob/main/docs/capability.md)
     and the installed `howhard` skill.
 
+- **A v6 capability block is checked against its own inputs on load (#177).** Its
+  learned order and both posteriors are recomputed from its ordinal filters and its
+  observations, as the builds that wrote it computed them, and must match; the band and
+  the reserved cells are cut from the recomputed probabilities. A v6 receipt with an
+  edited probability that leaves the band unchanged no longer loads; v6 receipts as
+  earlier builds stored them still load. v5 and older blocks are not recomputed.
+
 ## 6.0.1 — 2026-12-01
 
 - Declare repository integrations with Gardenia’s unified `tools` list and refresh

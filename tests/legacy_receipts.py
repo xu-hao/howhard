@@ -40,21 +40,32 @@ from howhard.success import (
 )
 
 AUTHENTIC_V10 = Path(__file__).resolve().parent / "fixtures" / "decision-v10"
+AUTHENTIC_V6 = Path(__file__).resolve().parent / "fixtures" / "decision-v11-capability-v6"
 
 
-def authentic_v10(directory):
+def authentic_v10(directory, fixture=AUTHENTIC_V10):
     """Lay out a store in ``directory`` that holds what a 5.0.0 build recorded; return its v10 receipt.
 
     The directory gets the fixture's project identity, its six recorded runs and its native
     registry. The receipt is returned unstored: create the engine, then store it under its digest.
     """
-    receipt = json.loads((AUTHENTIC_V10 / "receipt.json").read_bytes())
+    receipt = json.loads((fixture / "receipt.json").read_bytes())
     state = directory / ".howhard"
     state.mkdir(parents=True)
     (state / "project.json").write_text(json.dumps({"format": "howhard-project-v1", "id": receipt["project_identity"]}) + "\n")
     for name in ("outcomes.jsonl", "native-models.json"):
-        shutil.copyfile(AUTHENTIC_V10 / name, state / name)
+        shutil.copyfile(fixture / name, state / name)
     return receipt
+
+
+def authentic_v6(directory):
+    """Lay out a store in ``directory`` that holds what a 6.0.1 build recorded; return its receipt.
+
+    The receipt is a v11 decision with a v6 capability block that counted the fixture's six runs
+    (``fixtures/decision-v11-capability-v6``, made by its ``make_fixture.py``). It is returned
+    unstored: create the engine, then store it under its digest.
+    """
+    return authentic_v10(directory, AUTHENTIC_V6)
 
 
 def without_reserved_slots(directory):
@@ -207,9 +218,10 @@ def to_capability_v6(receipt):
     """The receipt with a v6 capability block: an order with two cut points in place of stated values.
 
     Each expert's world becomes the prior v6 derives from its ordinal filter, with stored
-    prototype priors projected monotone along the order. Loading checks worlds against the
-    filters and the band against the stored probabilities; it does not recompute the posterior,
-    so the cells keep their stored probabilities.
+    prototype priors projected monotone along the order. The cells keep their stored order and
+    probabilities. Loading recomputes both from the ordinal filters and the observations, so the
+    receipt loads only when they match: as they do when its stated values are ``prior_cdf``
+    values (the ``stated_filters.from_ordinal`` fixtures), whose v6 prior is the same.
     """
     receipt = deepcopy(receipt)
     cap = receipt["capability"]

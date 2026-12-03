@@ -371,12 +371,17 @@ def _timely_strengths(order, obs, *, fallback_seconds=None):
     return strengths
 
 
-def _posterior(order, cdf, obs, policy, *, targets=None):
+def _posterior(order, cdf, obs, policy, *, targets=None, floored=False):
+    """Each cell's posterior probability along ``order``, and the evidence's log normalizer.
+
+    ``floored`` applies the mass floor even with no observation, as v6 and older blocks were
+    computed; it changes nothing once an observation carries weight.
+    """
     probabilities = np.asarray([cdf[k] for k in order])
     probabilities = np.maximum.accumulate(probabilities)
     # A row with no weight (a failure asserted not capability-caused) carries no evidence.
     rows = [(row, None if targets is None else targets[idx]) for idx, row in enumerate(obs) if row["weight"] > 0]
-    if not rows:
+    if not rows and not floored:
         # With no observation the posterior is the prior itself. The mass floor below exists so
         # that evidence can reach an interval the prior left empty, as tied cells do; applied with
         # nothing to update it would pull a stated 0.9 just below the reliable edge.
@@ -637,6 +642,27 @@ def _learn_order(order, cdf, obs, cells, policy):
         if best is None:
             return order
         order, score = best, best_score
+
+
+def _ordinal_consensus(filters, worlds, weights, cells):
+    """The order and the prior a v6 block learned from, as builds before v7 made them.
+
+    Each cell's rank is its position averaged over the experts' orders, and the order follows
+    the ranks without reordering any model's efforts. The prior is the experts' worlds averaged
+    along that order, pooled to be monotone. ``filters`` maps each expert to its ordinal filter
+    in the order the block lists them: the language model's, then each memory's.
+    """
+    baseline = filters["filter:llm"]["order"]
+    rank = {k: sum(weights[e] * filters[e]["order"].index(k) for e in filters) for k in baseline}
+    model = {c["key"]: c["model"] for c in cells}
+    chains = {}
+    for k in baseline:
+        chains.setdefault(model[k], []).append(k)
+    order = []
+    while any(chains.values()):
+        head = min((m for m in chains if chains[m]), key=lambda m: (rank[chains[m][0]], baseline.index(chains[m][0])))
+        order.append(chains[head].pop(0))
+    return order, _pav_along(order, {k: sum(weights[e] * worlds[e][k] for e in filters) for k in order})
 
 
 def _pav_along(order, raw_cdf):
@@ -950,17 +976,24 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         expected_strengths = _timely_strengths(state["order"], state["evidence"], fallback_seconds=fallback_sec)
         if any(abs(item["timely_strength"] - exp) > 1e-12 for item, exp in zip(state["evidence"], expected_strengths)):
             raise HowHardError("decision.capability: inconsistent timely_strength")
-    if stated:
-        # The order and both posteriors follow from the averaged prior and the validated observations,
-        # as aggregate made them. Older formats are not recomputed.
+    if host_aware:
+        # The order and both posteriors follow from the prior and the validated observations, as
+        # aggregate made them: from the stated values in v7, from the ordinal filters in v6.
+        # v5 and older blocks are not recomputed.
+        from .evidence import close
         observations = state["evidence"]
-        initial = stated_order(prior, cells)
-        learned = _learn_order(initial, prior, observations, cells, state["policy"]) if observations else initial
+        if stated:
+            initial, start = stated_order(prior, cells), prior
+        else:
+            weights = {e["key"]: e["weight"] for e in state["beliefs"]["experts"]}
+            initial, start = _ordinal_consensus(filters, state["worlds"], weights, cells)
+        learned = _learn_order(initial, start, observations, cells, state["policy"]) if observations else initial
         if state["order"] != learned:
-            raise HowHardError("decision.capability: the order does not follow from the stated values and the observations")
-        along = dict(zip(learned, [prior[k] for k in initial]))
-        clear_now, _ = _posterior(learned, along, observations, state["policy"])
-        timely_now, _ = _posterior(learned, along, observations, state["policy"],
+            raise HowHardError("decision.capability: the order does not follow from the "
+                               + ("stated values" if stated else "filters") + " and the observations")
+        along = dict(zip(learned, [start[k] for k in initial]))
+        clear_now, _ = _posterior(learned, along, observations, state["policy"], floored=not stated)
+        timely_now, _ = _posterior(learned, along, observations, state["policy"], floored=not stated,
                                    targets=[item["timely_strength"] for item in observations])
         if any(not close(c["P_clear"], clear_now[c["key"]]) or not close(c["P_timely"], timely_now[c["key"]])
                for c in state["cells"]):

@@ -398,11 +398,15 @@ by the experts' weights, and `reversal`. On load the worlds, each cell's `prior`
 `reversal`, the learned order, both posteriors (from the prior and the stored
 observations) and the band, cut to the budget, are recomputed and must match. The band
 and the reserved cells are cut from the recomputed probabilities, not the stored copies.
-v6 and older blocks do not recompute the order or the posteriors. Decision v11 receipts
-written by earlier builds carry
-`howhard-capability-v6` blocks and still load: their filters are an order with two cut
-points, their prior follows `prior_cdf`, and mixed seen and unseen `prior_sources` are
-projected monotone along the order.
+Decision v11 receipts written by earlier builds carry `howhard-capability-v6` blocks and
+still load: their filters are an order with two cut points, their prior follows
+`prior_cdf`, and mixed seen and unseen `prior_sources` are projected monotone along the
+order. Their learned order and both posteriors are recomputed on load too, as those builds
+computed them: the order starts from each cell's position averaged over the experts'
+orders, without reordering a model's efforts; the prior is the experts' worlds averaged
+along it and pooled to be monotone; and the posterior keeps its mass floor even with no
+observation. The band and the reserved cells are cut from the recomputed probabilities.
+Capability v5 and older blocks do not recompute the order or the posteriors.
 
 Both v7 and v6 blocks store observations drawn from the receipt's scored evidence
 candidates, with weights that are recomputed on load, and a band checked against the
