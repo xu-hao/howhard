@@ -423,10 +423,11 @@ both edges are recomputed from the recorded `F` and `C`, which are taken as reco
 and the band, the core, the reserved cells and the widening order are recomputed from
 them; forecasts must cover exactly the core, the reserved cells, the band cells that
 took unfilled slots and the widening cells. A receipt whose band, core or reserved cells
-do not follow from its recomputed probabilities and caught shares is refused. Each cell also stores the candidate's
-{ref}`agent label <host-and-agent-names>` (`null` when unnamed), which must match the
-receipt's inventory and does not affect the order, the probabilities or the band; it
-decides only which agents the reserved slots count as missing. A stored `P_clear` or
+do not follow from its recomputed probabilities and caught shares is refused. Each cell
+also stores the candidate's {ref}`agent label <host-and-agent-names>` (`null` when
+unnamed), which must match the receipt's inventory and does not affect the order, the
+probabilities or the band; it decides only which agents the reserved slots count as
+missing. A stored `P_clear` or
 `P_timely` may exceed 1 by at most `1e-10`, the rounding a running sum can leave in a
 receipt stored before probabilities were held within [0, 1]; a larger value is refused.
 
