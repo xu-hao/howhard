@@ -24,7 +24,8 @@ identity emitted by the invocation, and the completed source byte range. A faile
 is not a completed invocation. Preserve the original artifact on failure and never run a
 second task merely to manufacture usage for the first.
 
-Supported source schemas are `0.166.0` for both Codex adapters,
+Supported source schemas are `0.166.0` for both Codex adapters and `0.173.0` for
+`codex-exec-v1`,
 `2.1.318` for Claude sessions, and the verified underlying Claude Code runtime
 `2.1.318` for the SDK adapter, and `1.5.18` for both Antigravity adapters. An SDK package version does not prove the runtime's
 cumulative accounting behavior; do not supply an SDK package version as `host_version`.

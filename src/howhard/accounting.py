@@ -13,7 +13,7 @@ CATEGORIES = ('input', 'output', 'cache_read', 'cache_write', 'cache_write_5m', 
 USAGE_FORMAT = 'howhard-execution-usage-v1'
 RATE_FORMAT = 'howhard-rate-card-v1'
 ADAPTERS = ('codex-exec-v1', 'codex-session-v1', 'claude-sdk-v1', 'claude-session-v1', 'agy-print-v1', 'agy-transcript-v1')
-SUPPORTED_HOSTS = {'codex-exec-v1': ('0.166.0',), 'codex-session-v1': ('0.166.0',), 'claude-sdk-v1': ('2.1.318',), 'claude-session-v1': ('2.1.318',),
+SUPPORTED_HOSTS = {'codex-exec-v1': ('0.166.0', '0.173.0'), 'codex-session-v1': ('0.166.0',), 'claude-sdk-v1': ('2.1.318',), 'claude-session-v1': ('2.1.318',),
                    'agy-print-v1': ('1.5.18',), 'agy-transcript-v1': ('1.5.18',)}
 MAX_SOURCE = 32 * 1024 * 1024
 MAX_SPAN = 16 * 1024 * 1024

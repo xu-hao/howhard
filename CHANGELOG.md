@@ -33,6 +33,12 @@
     [capability contract](https://github.com/xu-hao/howhard/blob/main/docs/capability.md)
     and the installed `howhard` skill.
 
+- **Codex 0.173.0 exec streams collect (#178).** `howhard usage collect` accepts
+  `host_version: 0.173.0` with the `codex-exec-v1` adapter: a stream that codex-cli
+  0.173.0 wrote reports the same completed-turn usage fields, including
+  `cache_write_input_tokens`, and collects as a complete usage envelope. Session
+  transcripts (`codex-session-v1`) still accept only 0.166.0.
+
 ## 6.0.1 — 2026-12-01
 
 - Declare repository integrations with Gardenia’s unified `tools` list and refresh
