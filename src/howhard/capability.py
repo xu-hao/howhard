@@ -110,8 +110,8 @@ def validate_filter(value, cells):
     if not isinstance(stated, dict) or set(stated) != known:
         raise LLMError("capability filter: P_clear must state every cell exactly once; missing or unknown cell key")
     for key, probability in stated.items():
-        if (type(probability) not in (int, float) or not math.isfinite(probability)
-                or not 0 <= probability <= 1):
+        # Bounds first: math.isfinite raises OverflowError on an integer too large for a float.
+        if type(probability) not in (int, float) or not 0 <= probability <= 1 or not math.isfinite(probability):
             raise LLMError("capability filter: each P_clear must be a probability in [0, 1]")
     return value
 
@@ -374,7 +374,9 @@ def _timely_strengths(order, obs, *, fallback_seconds=None):
 def _posterior(order, cdf, obs, policy, *, targets=None):
     probabilities = np.asarray([cdf[k] for k in order])
     probabilities = np.maximum.accumulate(probabilities)
-    if not obs:
+    # A row with no weight (a failure asserted not capability-caused) carries no evidence.
+    rows = [(row, None if targets is None else targets[idx]) for idx, row in enumerate(obs) if row["weight"] > 0]
+    if not rows:
         # With no observation the posterior is the prior itself. The mass floor below exists so
         # that evidence can reach an interval the prior left empty, as tied cells do; applied with
         # nothing to update it would pull a stated 0.9 just below the reliable edge.
@@ -383,9 +385,9 @@ def _posterior(order, cdf, obs, policy, *, targets=None):
     logs = np.log(np.maximum(masses, 1e-12))
     positions = {k: i for i, k in enumerate(order)}
     noise = policy["observation_noise"]
-    for idx, row in enumerate(obs):
+    for row, target in rows:
         q = np.where(np.arange(len(order)+1) <= positions[row["key"]], 1-noise, noise)
-        z = (1.0 if row["outcome"] == "clean" else 0.0) if targets is None else targets[idx]
+        z = (1.0 if row["outcome"] == "clean" else 0.0) if target is None else target
         logs += row["weight"] * (z * np.log(q) + (1.0 - z) * np.log(1.0 - q))
     peak = float(logs.max())
     normalizer = peak + math.log(float(np.exp(logs-peak).sum()))
@@ -451,18 +453,41 @@ def stated_band(order, clear, timely, policy, share):
 
 
 def stated_order(values, cells):
-    """Weakest first by stated probability. Ties put the lower known effort first, then inventory order."""
+    """Weakest first by stated probability.
+
+    Equal values keep inventory order, except that one model's cells among them take the
+    places its cells hold in that order lowest known effort first; custom controls follow
+    the known efforts. Effort never reorders the cells of different models.
+    """
     index = {c["key"]: i for i, c in enumerate(cells)}
-    rank = {c["key"]: EFFORT_ORDER.get(c["effort"], len(EFFORT_ORDER)) for c in cells}
-    return sorted(values, key=lambda k: (values[k], rank[k], index[k]))
+    known = {c["key"]: c for c in cells}
+    order = sorted(values, key=lambda k: (values[k], index[k]))
+    result, start = [], 0
+    while start < len(order):
+        end = start
+        while end < len(order) and values[order[end]] == values[order[start]]:
+            end += 1
+        tied, places = order[start:end], {}
+        for place, key in enumerate(tied):
+            places.setdefault(known[key]["model"], []).append(place)
+        for model_places in places.values():
+            members = sorted((tied[place] for place in model_places),
+                             key=lambda k: (EFFORT_ORDER.get(known[k]["effort"], len(EFFORT_ORDER)), index[k]))
+            for place, key in zip(model_places, members):
+                result.append((start + place, key))
+        start = end
+    return [key for _, key in sorted(result)]
 
 
 def reversals(prior, cells):
-    """The cells rated below a lower known effort of their own model: a stated overthinking claim."""
+    """The cells rated below a lower known effort of their own model: a stated overthinking claim.
+
+    Any strict drop counts, so a cell is marked exactly when the order puts it below that effort.
+    """
     known = [c for c in cells if c["effort"] in EFFORT_ORDER]
     return {c["key"] for c in known
             if any(d["model"] == c["model"] and EFFORT_ORDER[d["effort"]] < EFFORT_ORDER[c["effort"]]
-                   and prior[d["key"]] > prior[c["key"]] + PROBABILITY_TOLERANCE for d in known)}
+                   and prior[d["key"]] > prior[c["key"]] for d in known)}
 
 
 def stated_worlds(baseline, memory_filters, covered_priors=None):
@@ -485,7 +510,8 @@ def stated_worlds(baseline, memory_filters, covered_priors=None):
 
 def mixture(worlds, weights):
     """Each cell's prior: its stated values averaged with the experts' weights."""
-    return {k: math.fsum(weights[e] * worlds[e][k] for e in worlds) for k in worlds["filter:llm"]}
+    # Normalized weights can sum to a unit in the last place above 1; a probability cannot.
+    return {k: min(1., max(0., math.fsum(weights[e] * worlds[e][k] for e in worlds))) for k in worlds["filter:llm"]}
 
 
 def _core(band, policy):
@@ -735,6 +761,7 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         order = state["order"]
         if (not isinstance(order, list) or any(not isinstance(k, str) or k not in known for k in order)
                 or len(order) != len(set(order)) or set(order) != set(known)
+                or not isinstance(state["lower"], str) or not isinstance(state["upper"], str)
                 or state["lower"] not in known or state["upper"] not in known
                 or order.index(state["lower"]) > order.index(state["upper"])):
             raise HowHardError("decision.capability: the order must cover every cell once and contain the band")
@@ -847,8 +874,11 @@ def validate_receipt(state, inventory, semantic, chosen, *, decision_format=DECI
         reversed_keys = reversals(stored_prior, cells)
         if any(c["reversal"] != (c["key"] in reversed_keys) for c in state["cells"]):
             raise HowHardError("decision.capability: reversal flags do not follow from the stated values")
-        if not state["evidence"] and state["order"] != stated_order(stored_prior, cells):
-            raise HowHardError("decision.capability: with no evidence the order is the stated values, weakest first")
+        if not any(row["weight"] > 0 for row in state["evidence"]):
+            if state["order"] != stated_order(stored_prior, cells):
+                raise HowHardError("decision.capability: with no evidence the order is the stated values, weakest first")
+            if any(not close(c[field], c["prior"]) for c in state["cells"] for field in ("P_clear", "P_timely")):
+                raise HowHardError("decision.capability: with no evidence each cell's probabilities are its prior")
     # v6 observations are the request's scored candidates; older formats keep their packaged bound.
     has_candidates = host_aware
     max_evidence = (

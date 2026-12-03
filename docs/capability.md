@@ -20,8 +20,8 @@ least as often, but it can overthink and do worse, so a filter may rate a higher
 below a lower one when the task invites overthinking. Such a reversal is accepted and
 kept in the order, and the receipt marks the reversed cell with `reversal: true` so that
 outcomes can confirm or refute it. Where nothing else decides, the heuristic applies:
-equal stated values put the lower known effort (`low < medium < high < xhigh < max <
-ultra`) first, then follow inventory order.
+among equal stated values, one model's cells put the lower known effort (`low < medium <
+high < xhigh < max < ultra`) first; cells of different models keep inventory order.
 
 For example, stated values of 0.80 for `a/high`, 0.60 for `a/xhigh` and 0.95 for
 `b/high` give the order `a/xhigh`, `a/high`, `b/high`, and `a/xhigh` is marked as a
@@ -148,8 +148,9 @@ along the order, the configured edges give cells 2 to 6: 0.55 is the first value
 
 If no cell reaches `e`, the band starts at the first cell with the highest `P_clear`,
 even when that value is below `min_clear_probability`: an inventory that cannot clear
-the task is routed to its best cell and left to the
-{ref}`admission tiers <admission-tiers>`, not refused. (Capability v6 and older
+the task gets a band of its best cell and is not refused. Reserved slots can still add
+forecasts for other cells, and the {ref}`admission tiers <admission-tiers>` decide which
+forecast cell runs. (Capability v6 and older
 receipts refused it.) `e` and `g` move the clearing interval only; the timely interval
 keeps the configured values.
 
@@ -254,7 +255,9 @@ The actual keys come from the request; every key gets exactly one probability in
 [0, 1]. A prototype stores the stated value of each cell it was asked about, with
 `source: "stated"`. On a partial prototype hit where new unseen models join
 already-covered models, previously covered cells take their stored values, averaged by
-match weight, while unseen cells take the new filter's values. A fully covered request
+match weight, while unseen cells take the new filter's values. A cell covered only by
+its runs takes the new filter's value too: the filter is asked anyway, and those runs
+already enter the posterior as evidence. A fully covered request
 pre-populates `no_memory_filter` with the stored values; a cell with no stored value but
 `capability_weight >= 0.5` takes its runs' clean rate, `(clean + 0.88) / (weight + 1)`.
 Values that builds before stated filters derived from list position are not read; the

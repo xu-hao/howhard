@@ -122,8 +122,9 @@ beliefs on the log-odds scale, a logistic-normal family (Aitchison and Shen, 198
 Active time and token counts have log-normal beliefs with the conjugate normal update,
 and the levels of a forecaster's record are estimated by partial pooling across nested
 groups (Gelman et al., 2013). The credit of one run is matched to a log-normal by its
-first two moments (Fenton, 1960), and the mixed capability prior is made monotone by the
-pool-adjacent-violators algorithm (Ayer et al., 1955).
+first two moments (Fenton, 1960). Receipts made before stated capability probabilities
+made their mixed prior monotone with the pool-adjacent-violators algorithm (Ayer et al.,
+1955); a stated prior is monotone by its sort.
 
 ## 3 Problem setup
 
@@ -707,8 +708,8 @@ With {math}`P_{\mathrm{clear}}` of 0.30, 0.55, 0.72, 0.84, 0.91, 0.955, 0.985 an
 along the order, the configured edges give cells 2 to 6 and the edges at
 {math}`d=0.524` give cells 4 to 7. If no cell reaches {math}`P_{\mathrm{lo}}`, the band
 is the first cell with the highest {math}`P_{\mathrm{clear}}`, even below
-{math}`P_{\min}`: the inventory's best cell goes on to selection rather than the
-request being refused. A band longer than the forecast budget {math}`B` keeps its
+{math}`P_{\min}`, rather than the request being refused; reserved slots can still add
+other cells, and admission decides which forecast cell runs. A band longer than the forecast budget {math}`B` keeps its
 {math}`B` strongest cells.
 
 A second interval keeps faster stronger cells within reach. The *timely* probability
@@ -723,8 +724,8 @@ The timely interval uses the configured {math}`P_{\min}`, {math}`P_{\mathrm{rel}
 clearing interval's start to the later of the two ends. When that span exceeds the
 forecast budget and a gap separates the two intervals, the band is their union, and the
 cells of the gap keep their probabilities as intermediate cells. A band that still
-exceeds the budget prompts one request for a sharper judgment over the same inventory,
-and a second oversized band is refused.
+exceeds the budget keeps its strongest cells, as many as the budget allows; no second
+judgment is requested and nothing is refused.
 
 ### Forecast cells and reserved slots
 
