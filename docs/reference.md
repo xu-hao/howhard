@@ -1669,6 +1669,27 @@ time, task/risk, chosen cell, and review status. The helper
 risk_class=..., cap_met=..., needs_review=..., limit=...)` reads them without decompressing receipts.
 Load a full receipt by ID when the complete context or selection is needed.
 
+(receipt-facts)=
+`receipt_facts` keeps what routing and refinement read from each stored receipt, so a
+call does not parse every receipt on record. Each receipt is several megabytes of JSON,
+nearly all of it forecasts for every cell; for each finished run, the readers use a few
+kilobytes of it:
+- the decision's merged guesses per cell, its host and agent labels, and the cells it
+  forecast;
+- the run's own cell in each forecast source, and the capability probabilities;
+- the inputs of a rescoring, and the receipt's format.
+
+A row holds those facts as JSON under the receipt's `decision_id`, with a `format` naming
+the extraction and the howhard version. The first read of a receipt checks it with
+`howhard.decisions.load` and takes its facts, and the next write turn stores them, either
+the request commit or the write after an observation's refinement. Later calls read the
+stored row. A receipt never changes under its ID, so its facts never go stale. A new howhard
+version or extraction takes them again once, and a row whose receipt is no longer stored
+is ignored. The checks that `load` makes against the current configuration (project, risk
+classes, model registry) therefore run when the facts are taken, not on every call. The
+table is a cache: a store that cannot take a write leaves the facts to a later call, and
+deleting the table loses nothing but time.
+
 Runtime commands and Python APIs read and write requests and decision receipts
 exclusively in `payloads.sqlite3`; no automatic migration or loose-JSON fallback occurs
 at runtime. To migrate pre-4.0 loose `requests/*.json` and `decisions/*.json` files in a

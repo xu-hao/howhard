@@ -76,7 +76,7 @@ def memory_snapshot(engine):
 
 def beliefs(engine, snapshot=None):
     """Replay effective outcomes; only pre-recorded forecasts earn predictive support."""
-    from .decisions import load, exists
+    from .receipt_facts import facts
     snapshot = memory_snapshot(engine) if snapshot is None else snapshot
     priors = SETTINGS["belief"]
     entries = {"llm": priors["llm_prior"],
@@ -96,27 +96,31 @@ def beliefs(engine, snapshot=None):
         decision_id = row.get("decision_id")
         if not decision_id:
             continue
-        if not exists(engine.config, decision_id):
+        fact = facts(engine, decision_id)
+        if fact is None or not fact["scored"]:
             unscored += 1
             continue
-        receipt = load(engine.config, decision_id, for_scoring=True)
-        if receipt is None:
-            unscored += 1
-            continue
-        state = receipt["semantic"]
-        if (receipt["task_type"], receipt["chosen"]["family"], receipt["chosen"]["effort"]) != (row["task_type"], row["family"], row["resolved_effort"]):
+        stored = fact["beliefs"]
+        if (stored["task_type"], *stored["cell"]) != (row["task_type"], row["family"], row["resolved_effort"]):
             raise HowHardError(f"semantic evidence: receipt mismatch for {row['id']}")
         cell = row["family"], row["resolved_effort"]
-        baseline = panel_lookup(state["worlds"]["llm"])[cell][row["outcome"]]
+
+        def forecast(key):
+            # The run's cell in one forecast source; every source of a scored receipt states it.
+            value = stored["panels"][key]
+            if value is None:
+                raise KeyError(cell)
+            return value
+        baseline = forecast("llm")[row["outcome"]]
         floor = priors["probability_floor"]
-        for key, panel in state["worlds"].items():
+        for key in stored["panels"]:
             if key in entries:
-                if key.startswith("memory:") and list(cell) not in state["exposures"].get(key, []):
+                if key.startswith("memory:") and not stored["exposed"][key]:
                     continue
-                p = panel_lookup(panel)[cell][row["outcome"]]
+                p = forecast(key)[row["outcome"]]
                 score = math.log(max(floor, p)) - math.log(max(floor, baseline))
-                reference = panel_lookup(state["worlds"]["llm"])[cell]
-                candidate = panel_lookup(panel)[cell]
+                reference = forecast("llm")
+                candidate = forecast(key)
                 for field, measurement in (("tokens", row["tokens"]), ("seconds", effective_active_seconds(row))):
                     if measurement is not None:
                         observed = math.log(max(1, measurement))
@@ -126,13 +130,14 @@ def beliefs(engine, snapshot=None):
                 evidence[key].append(row["weight"] * score)
         from .capability import cell_key
         actual = cell_key(row)
-        for key, probabilities in receipt["capability"]["worlds"].items():
+        worlds = stored["capability"]
+        for key, probabilities in worlds.items():
             if key not in entries:
                 continue
             p = probabilities[actual]
-            if key != "filter:llm" and p == receipt["capability"]["worlds"]["filter:llm"][actual]:
+            if key != "filter:llm" and p == worlds["filter:llm"][actual]:
                 continue
-            reference = panel_lookup(state["worlds"]["llm"])[cell]["clean"]
+            reference = forecast("llm")["clean"]
             p, reference = (p, reference) if row["outcome"] == "clean" else (1-p, 1-reference)
             evidence[key].append(row["weight"] * (math.log(max(floor, p))-math.log(max(floor, reference))))
     scores = {key: math.log(prior) + priors["temperature"] * math.fsum(value * priors["recency"] ** age for age, value in enumerate(reversed(evidence[key]))) for key, prior in entries.items()}

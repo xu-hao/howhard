@@ -210,8 +210,8 @@ class Record:
     """
 
     def __init__(self, engine):
-        from .decisions import exists, load
-        from .prediction import scale, stored_forecast
+        from .prediction import scale
+        from .receipt_facts import facts
         from .storage import effective_active_seconds, effective_rows
         from .success import log_amount
         from .names import family_agent, host as named_host
@@ -219,17 +219,17 @@ class Record:
         self.rows_digest = digest(engine.raw_rows)
         # Names an operator imported for runs whose receipt stores none, as they stand now.
         names = getattr(engine, "names", None)
-        forecasts, hosts, scoring = engine.receipt_forecasts, {}, {}
+        forecasts, hosts, scoring = {}, {}, {}
 
         def receipt(decision_id):
             """What a stored decision gives: its forecasts, its host and forecast cells, and its scoring inputs."""
             if decision_id not in scoring:
-                value = load(config, decision_id, for_scoring=True) if exists(config, decision_id) else None
-                scoring[decision_id] = value and _scoring_info(value)
-                if decision_id not in forecasts:
-                    forecasts[decision_id] = None if value is None else stored_forecast(value)
-                hosts[decision_id] = None if value is None else (named_host(value, decision_id, names), frozenset(
-                    (c["family"], c["effort"]) for c in value["semantic"]["worlds"]["llm"]))
+                # Taken from the receipt once and kept beside it; see howhard.receipt_facts.
+                fact = facts(engine, decision_id)
+                scored = fact is not None and fact["scored"]
+                scoring[decision_id] = fact["scoring"] if scored else None
+                forecasts[decision_id] = fact["forecast"] if scored else None
+                hosts[decision_id] = (named_host(fact["host"], decision_id, names), fact["cells"]) if scored else None
             return forecasts[decision_id], hosts[decision_id], scoring[decision_id]
 
         # Each run with its amendments, in the order the record holds them.
@@ -729,17 +729,24 @@ def receipt_format(config, decision_id):
 def _possible(engine, below=None):
     """An upper bound on the scored runs: finished runs whose receipt records ``howhard-decision-v11``.
 
-    The format label is read from each named receipt without validating it, once per engine;
+    The format label comes from each named receipt's facts, or its raw text when the checks refuse it;
     the refinement counts the scored runs exactly. With ``below``, the count stops early,
     without reading a receipt, when even every finished run with a decision falls short of it.
     """
     routed = [row["decision_id"] for row in engine.rows if row["outcome"] in OUTCOMES and row.get("decision_id")]
     if below is not None and len(routed) < below:
         return len(routed)
+    from .receipt_facts import facts
     formats = engine.receipt_formats
     for decision_id in dict.fromkeys(routed):
         if decision_id not in formats:
-            formats[decision_id] = receipt_format(engine.config, decision_id)
+            # A receipt's facts name its format; they are taken once and kept beside it. One
+            # the checks refuse is read raw, as before: this count never fails.
+            try:
+                fact = facts(engine, decision_id)
+            except HowHardError:
+                fact = None
+            formats[decision_id] = fact["format"] if fact is not None else receipt_format(engine.config, decision_id)
     return sum(formats[decision_id] == DECISION_FORMAT for decision_id in routed)
 
 

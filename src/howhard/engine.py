@@ -94,8 +94,9 @@ class Engine:
             from .refine import KEYS
             self.config.unrefined = {(name, key): self.config.data[name][key] for name, key in KEYS}
         self._summaries = {}
-        self.receipt_hosts = {}
-        self.receipt_forecasts = {}
+        # What every stored receipt gives its readers, taken once and kept beside it (#183).
+        from .receipt_facts import state as receipt_facts
+        self.receipt_facts = receipt_facts()
         self.receipt_formats = {}  # The format label each receipt records, for the refinement's count.
         self.refresh()
         from .retrieval import RetrievalPipeline
@@ -347,6 +348,8 @@ class Engine:
                 self._check_request(bundle)
             from .payload_store import put
             put(self.config, "requests", request_id, canonical(bundle) + b"\n")
+            from .receipt_facts import keep
+            keep(self)
         return {"request_id": request_id, "host": bundle["host"], "stage": bundle["stage"],
                 "refilter_round": bundle["refilter_round"],
                 "capability": bundle["capability"], "request": semantic.visible_request(bundle["payload"]),
@@ -598,7 +601,15 @@ class Engine:
     def _refine(self, after):
         """Re-estimate the refined constants when due; a failure is a status, never an error."""
         from .refine import refine
-        return refine(self, after=after)
+        from .receipt_facts import keep
+        result = refine(self, after=after)
+        if self.receipt_facts["pending"]:
+            try:
+                with storage.locked(self.config, operation="receipt facts"):
+                    keep(self)
+            except HowHardError:
+                pass  # The facts are a cache; a later call takes them again.
+        return result
 
     def observe_decision(self, decision, outcome, **options):
         receipt = decisions.load(self.config, decision)

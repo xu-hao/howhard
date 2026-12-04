@@ -65,6 +65,9 @@ def _connect(config, *, write=False):
             # Imported names for runs whose receipt stores none; see howhard.names.
             db.execute("CREATE TABLE IF NOT EXISTS decision_hosts (decision_id TEXT PRIMARY KEY, host TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS family_agents (family TEXT PRIMARY KEY, agent TEXT NOT NULL)")
+            # What the readers take from each receipt; see howhard.receipt_facts.
+            db.execute("""CREATE TABLE IF NOT EXISTS receipt_facts (
+                decision_id TEXT PRIMARY KEY, format TEXT NOT NULL, facts TEXT NOT NULL)""")
     except sqlite3.Error as exc:
         if db is not None:
             db.close()

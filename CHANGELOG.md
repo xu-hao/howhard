@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **A routing call no longer parses every stored receipt (#183).** Routing and refinement
+  read a few kilobytes of every finished run's decision receipt, but loaded the whole
+  receipt each time: decompressed, parsed, re-hashed and validated several megabytes, up to
+  three times per call. Each receipt's facts are now taken once and kept beside it, in a new
+  `receipt_facts` table of `payloads.sqlite3`, and later calls read those small rows. On one
+  8.8 GB state with about 1,000 routed runs, a warm `context --auto-decide` call went from
+  115 seconds to 16, with readings identical to before. Peak memory stayed at about 0.65 GB,
+  and the kept facts take 6 MB. The first call after upgrading takes every receipt's facts
+  once: 70 seconds on that store. Recording an outcome gains too, because its refinement
+  check read every routed receipt as well.
+
 ## 7.1.0 — 2026-12-04
 
 A minor release: a routing call uses a fraction of the memory, and retrieval and the
