@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from .context import DECISION_FORMAT, IGNORED, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, MANIFESTS, SOURCE_SUFFIXES, canonical, digest
+from .context import DECISION_FORMAT, IGNORED, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, MANIFESTS, SOURCE_SUFFIXES, canonical, digest, reader_context
 from .llm import LLMError, SETTINGS
 from .files import atomic_write
 from .storage import effective_active_seconds
@@ -278,7 +278,7 @@ def baseline_request(payload):
     if "no_memory_forecasts" in payload:
         return None
     clean = {k: deepcopy(payload[k]) for k in ("kind", "prompt_version", "task_type", "risk_class", "constants")}
-    clean["context"] = deepcopy(payload.get("prototype_context", payload["context"]))
+    clean["context"] = reader_context(payload.get("prototype_context", payload["context"]))
     if "cost_policy" in payload:
         clean["cost_policy"] = deepcopy(payload["cost_policy"])
     source_cells = payload.get("unseen_cells", payload["cells"])

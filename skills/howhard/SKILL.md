@@ -52,6 +52,15 @@ the host's actual tools execute the task.
    Honor the user/application's fixed retrieval configuration. Do not edit it or try
    to upgrade its reranker when results are weak; retrieval tools accept no tier,
    model or configuration override.
+   Retrieval and the independent reader see a short project description, not the
+   project's files. `context` reports it in `project_description` (`source`: `file`,
+   `derived` or `none`). When the source is not `file`, write `.howhard-description` at
+   the repository's top level: a few factual sentences (about 600 characters, at most
+   1,000) on what the project is for, its domain, main languages and constraints, with
+   no opinion on difficulty or models; commit it with your change. Revise it when a task
+   changes the project's purpose, scope or main languages, and when
+   `project_description.stale` reports the README changed after it, check whether it
+   still holds; many README edits do not change what the project is.
 4. For calling-agent reasoning, pass `--auto-decide --seed SEED` to `context` when you
    want warm memory-free routes to finish in one step; if `context` returns a
    `decision_id`, selection is already complete. Otherwise evaluate each non-null

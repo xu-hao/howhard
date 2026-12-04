@@ -27,7 +27,7 @@ embeddings; USearch supplies HNSW with cosine distance. The CPU default cross-en
 is [`Xenova/ms-marco-MiniLM-L-4-v2`](https://huggingface.co/Xenova/ms-marco-MiniLM-L-4-v2),
 pinned to revision `e8fdba61d478d042b338f7bcf7ba4e48ed7d46d7`, using the pretrained
 `onnx/model_quantized.onnx` INT8 artifact through FastEmbed. It scores query/candidate
-pairs in batches of 16 with two CPU threads and selects up to eight. This compact
+pairs one at a time with two CPU threads and selects up to eight. This compact
 search-relevance model has no custom instruction-following capability. The final
 agent assesses how broader/narrower task experience transfers to the new task.
 
@@ -41,15 +41,29 @@ Users/applications can select a fixed profile through
 overrides. The agent cannot request a different tier through retrieval tools, and the
 backend never upgrades automatically. Changing owner policy requires a fresh request.
 
-Execution ranking text contains the task and historical project text/characteristics,
-not the chosen model, outcome or cost. Those fields remain attached as evidence for
+Execution ranking text is the same for the new task and for every stored run, in this order:
+
+```text
+Task: <task text>
+Task category: <task type>
+Project characteristics: <the snapshot's parameters as JSON>
+Project description: <the project description>
+```
+
+The description is the run's captured `.howhard-description`, or the one derived from its
+stored project text (see {ref}`the project description <project-description>`). The project's
+files themselves are not part of it, so the characteristics and description sit inside the
+models' 512-token windows. The text holds no chosen model, outcome or cost. Those fields remain attached as evidence for
 the final agent. Written lessons also participate, using their title and body.
 Retrieval never prefers successful executions simply because they succeeded.
 Neither query nor document includes transient project paths, Git fingerprints or
 timestamps as similarity features. Dense embedding length follows the embedding
 model's tokenizer limit; the default reranker's **combined query/document window is
-512 tokens**. Longer tasks/project descriptions are truncated by the tokenizer. Truncated
-model inputs do not replace the original stored snapshots or observed results.
+512 tokens**. Before a pair is tokenized, the default reranker cuts the query and the
+document each to that window: neither can contribute more to what the model reads, and the
+tokenizer would otherwise build every overflowing piece of a long pair, gigabytes over a
+batch of long texts. A long task text is truncated the same way. Truncated model inputs do
+not replace the original stored snapshots or observed results.
 
 The eight-result budget is shared by observed executions and written lessons. A
 corpus that already fits is passed through without loading embedding or reranking
@@ -128,8 +142,8 @@ delta(c_i, c) = 1                 same family, same effort (the same cell)
 
 - `i`: a candidate run.
 - `r_i`: the reranker's score for the new task's text against run `i`'s own task text.
-  Both texts are the task, its category and the project text and characteristics, as
-  described above.
+  Both texts are the task, its category and the project's characteristics and description,
+  as described above.
 - `sim_i`: that score on a scale from 0 to 1.
 - `days_i`: days from the run's `observed_at` to the time the request was prepared,
   never below 0.

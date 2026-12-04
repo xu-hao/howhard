@@ -9,7 +9,7 @@ from . import storage
 from .config import Config, load_config
 from .selector import choose, prepare
 from . import decisions
-from .context import FORMAT, canonical, capture_project, validate_text
+from .context import FORMAT, canonical, capture_project, description_notice, validate_text
 from .context import digest
 from .validation import HowHardError, keys
 from .memory import MemoryStore
@@ -304,8 +304,10 @@ class Engine:
         bundle["project_root"] = str(self.config.project_root)
         self._score_evidence(reader, bundle)
         pending = self._save_request(bundle, validate=False)
+        # Where the project description in the retrieval text came from, and whether to revisit it.
+        notice = description_notice(self.config, payload["context"]["project_context"])
         if not auto_decide:
-            return pending
+            return {**pending, "project_description": notice}
         while "request_id" in pending and pending["baseline_request"] is None:
             current_bundle = self._load_request(pending["request_id"])
             if any(m["active"] and not m["id"].startswith("execution:") for m in current_bundle["snapshot"]["memories"]):
@@ -317,7 +319,7 @@ class Engine:
             pending = self._advance(current_bundle, local_response, seed=seed, usage=local_usage)
         if "decision_id" in pending:
             self._decision_event(pending, task_type, started)
-        return pending
+        return {**pending, "project_description": notice}
 
     def _score_evidence(self, reader, bundle):
         """Choose and score the request's evidence candidates once, on captured rows and outside every lock.

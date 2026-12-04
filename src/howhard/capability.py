@@ -12,7 +12,7 @@ import re
 
 import numpy as np
 
-from .context import DECISION_FORMAT, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, digest
+from .context import DECISION_FORMAT, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, digest, reader_context
 from .llm import LLMError, SETTINGS
 from .validation import HowHardError, keys, number, text
 
@@ -96,7 +96,7 @@ def baseline_request(payload):
     if "no_memory_filter" in payload:
         return None
     result = {k: deepcopy(payload[k]) for k in ("kind", "prompt_version", "task_type", "risk_class")}
-    result["context"] = deepcopy(payload.get("prototype_context", payload["context"]))
+    result["context"] = reader_context(payload.get("prototype_context", payload["context"]))
     result.update(phase="baseline", cells=[{k: c[k] for k in ("key", "family", "effort", "model")} for c in payload["cells"]],
                   filter_policy=deepcopy(payload["filter_policy"]),
                   contract="Return ONLY {filter: {P_clear: {key: probability, ...}}, reason: string}. " + payload["contract"]["filter"] + " No memory, evidence, beliefs or retrieval is available in this independent call.")

@@ -3,3 +3,5 @@ text_limit = 16384
 file_limit = 10000
 source_files = 16
 source_chars = 512
+description_limit = 1000
+description_chars = 600

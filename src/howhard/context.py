@@ -1,5 +1,6 @@
 """Immutable snapshots of changing project state."""
 
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -29,6 +30,8 @@ SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".c", ".h"
 MANIFESTS = {"pyproject.toml", "package.json", "Cargo.toml", "go.mod", "Gemfile", "pom.xml", "build.gradle", "composer.json"}
 LOCKFILES = {"uv.lock", "poetry.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "go.sum", "Gemfile.lock"}
 TYPING = {"pyrightconfig.json", "mypy.ini", ".mypy.ini", "tsconfig.json"}
+# A few sentences on what the project is, written into the repository and kept with it.
+DESCRIPTION_FILE = ".howhard-description"
 
 
 def canonical(value):
@@ -59,14 +62,29 @@ def validate_parameters(value, *, complete=False):
             raise HowHardError(f"{where}: expected non-negative integer")
 
 
+def validate_description(value, where="project_context.description"):
+    """A project description as written: nonempty, without surrounding space, and short."""
+    validate_text(value, where)
+    if not value or value != value.strip():
+        raise HowHardError(f"{where}: expected nonempty text without surrounding whitespace")
+    if len(value) > SETTINGS["description_limit"]:
+        raise HowHardError(f"{where}: {len(value):,} characters; shorten it to at most "
+                           f"{SETTINGS['description_limit']:,}")
+    return value
+
+
 def validate_project(value):
-    keys(value, ["format", "parameters", "text", "revision", "fingerprint", "truncated"], where="project_context")
+    # A snapshot carries ``description`` only when the project had a description file.
+    keys(value, ["format", "parameters", "text", "revision", "fingerprint", "truncated"], ["description"],
+         where="project_context")
     if value["format"] != PROJECT_FORMAT:
         raise HowHardError("project_context.format: unsupported version")
     validate_parameters(value["parameters"], complete=True)
     validate_text(value["text"], "project_context.text")
     if len(value["text"]) > SETTINGS["text_limit"]:
         raise HowHardError("project_context.text: exceeds snapshot text limit")
+    if "description" in value:
+        validate_description(value["description"])
     revision = value["revision"]
     if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision)):
         raise HowHardError("project_context.revision: expected Git object id or null")
@@ -183,6 +201,15 @@ def capture_project(config, overrides=None, *, required_path=None):
     params.update(overrides or {})
     value = {"format": PROJECT_FORMAT, "parameters": params, "text": text, "revision": revision,
              "fingerprint": digest([params, text, revision, stamps, sorted(changed_paths)]), "truncated": truncated}
+    # The description file is one of the captured files, so its size and time are in the fingerprint.
+    description = next((path for relative, path in paths if relative == Path(DESCRIPTION_FILE)), None)
+    if description is not None:
+        try:
+            written = description.read_bytes()[:SETTINGS["text_limit"]].decode("utf-8", errors="replace").strip()
+        except OSError:
+            written = ""
+        if written:
+            value["description"] = validate_description(written, DESCRIPTION_FILE)
     return validate_project(value)
 
 
@@ -201,3 +228,177 @@ def validate_row_context(row, where):
             validate_project(row["project_context"])
         except HowHardError as exc:
             raise HowHardError(f"{where}.{exc}") from exc
+
+
+# The derived description: the opening prose of the README at the start of a snapshot's text.
+# The text joins README and manifest files, then the heads of source files, without file markers,
+# so the same reading applies to a fresh snapshot and to one stored years ago.
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_HEADING = re.compile(r"^\s*(#|[=\-]{3,}\s*$)")
+_LIST = re.compile(r"^\s*([*+\-]|\d+[.)])\s+")
+# Tables, quotes, shell prompts, JSON lines and comment openers. Wrapped prose can begin a line
+# with almost anything else, such as a parenthesis.
+_OTHER = re.compile(r"^\s*([|>${}\"/]|\*/)")
+_CODE = re.compile(r"^(#!|\"\"\"|'''|//|/\*|#include\b|package\s+[\w.]+;?\s*$|import\s+[\w.{*]"
+                   r"|from\s+[\w.]+\s+import\b|(pub\s+)?(fn|func|def|class|struct|enum|impl|interface)\s+\w"
+                   r"|use\s+[\w:]+;|module\.exports|export\s+(default|const|function|class)\b|(const|let|var)\s+\w+\s*=)")
+_ASSIGNMENT = re.compile(r"^\s*[\w.\-\"]+\s*=")
+_TAG = re.compile(r"<[^<>\n]*>")
+_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_LINK = re.compile(r"\[([^\]]*)\](\([^)]*\)|\[[^\]]*\])")
+_MANIFEST = re.compile(r"(?m)^\s*\"?description\"?\s*[:=]\s*\"((?:[^\"\\\n]|\\.){1,1000})\"")
+
+
+def _words(line, continuing=False):
+    """The line as plain words, or None when it is not prose (too short, code-like or not letters).
+
+    A line that continues a paragraph may be short; one that starts a paragraph needs three words.
+    """
+    if _ASSIGNMENT.match(line) or any(c in line for c in "{}|") or re.search(r"\w\(", line):
+        return None
+    words = _LINK.sub(r"\1", _IMAGE.sub("", _TAG.sub("", line)))
+    words = re.sub(r"`([^`]*)`", r"\1", words)
+    words = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", words)
+    words = re.sub(r"(?<!\w)_{1,2}([^_]+)_{1,2}(?!\w)", r"\1", words)
+    words = re.sub(r"\s+", " ", words).strip()
+    if len(words.split()) < (1 if continuing else 3) or sum(c.isalpha() for c in words) < 0.6 * len(words.replace(" ", "")):
+        return None
+    return words
+
+
+def _decoration(line):
+    """HTML blocks, images, badges and lines of only links: skipped wherever they occur."""
+    rest = _LINK.sub("", _IMAGE.sub("", _TAG.sub("", line)))
+    return line.lstrip().startswith("<") or not re.search(r"[A-Za-z]{2}", rest)
+
+
+def _sentences(text, limit):
+    """Whole sentences of ``text`` up to ``limit`` characters; a first sentence over it is cut at a word."""
+    kept = ""
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        joined = f"{kept} {sentence}".strip()
+        if len(joined) > limit:
+            break
+        kept = joined
+    if not kept:
+        kept = text[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return kept
+
+
+def _closed(paragraph):
+    """A paragraph ending as a sentence: a closing colon becomes a full stop, a bare end gains one."""
+    if re.search(r"[.!?][\"')\]*_]*$", paragraph):
+        return paragraph
+    return paragraph.rstrip(":;,") + "."
+
+
+def derived_description(text):
+    """The opening prose of the project's README in ``text``, or else its manifest's description.
+
+    Prose lines and list items from the first one on are kept until the next heading, code block,
+    table, quote or other non-prose line, then cut on a sentence boundary at about 600 characters.
+    Titles, images, badges, HTML and lines of only links are skipped. A line of source code before
+    any prose ends the search: the README is over and the heads of source files have begun.
+    """
+    limit = SETTINGS["description_chars"]
+    fenced, paragraphs, current = False, [], []
+
+    def flush(interrupted=False):
+        """End the paragraph; one cut off by a non-prose line keeps only its finished sentences."""
+        if current:
+            paragraph = " ".join(current)
+            if interrupted and not re.search(r"[.!?:][\"')\]*_]*$", paragraph):
+                paragraph = paragraph[:max((m.end() for m in re.finditer(r"[.!?](?=\s)", paragraph)), default=0)]
+            if paragraph:
+                paragraphs.append(_closed(paragraph))
+            current.clear()
+
+    for raw in text.splitlines():
+        collecting = bool(paragraphs or current)
+        if _FENCE.match(raw):
+            if collecting:
+                flush(interrupted=True)
+                break
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if not raw.strip():
+            flush()
+            continue
+        if _CODE.match(raw) or (collecting and (_HEADING.match(raw) or _OTHER.match(raw))):
+            flush(interrupted=True)
+            break
+        if _HEADING.match(raw) or _OTHER.match(raw) or _decoration(raw):
+            continue
+        item = _LIST.match(raw)
+        words = _words(raw[item.end():] if item else raw, continuing=bool(current) and not item)
+        if words is None:
+            if collecting:
+                flush(interrupted=True)
+                break
+            continue
+        if item:
+            flush()  # Each item is a paragraph; its indented continuation lines join it.
+        current.append(words)
+    flush()
+    if paragraphs:
+        return _sentences(" ".join(paragraphs), limit)
+    found = _MANIFEST.search(text)
+    if found:
+        written = re.sub(r"\\(.)", r"\1", found.group(1))
+        return _sentences(re.sub(r"\s+", " ", written).strip(), limit)
+    return ""
+
+
+def project_description(project):
+    """What retrieval and the independent reader are told the project is.
+
+    The description file captured with the snapshot when there was one, else the description
+    derived from the snapshot's text. A snapshot without a project gives the empty text.
+    """
+    if not project:
+        return ""
+    if "description" in project:
+        return re.sub(r"\s+", " ", project["description"])
+    return derived_description(project.get("text", ""))
+
+
+def description_notice(config, project):
+    """Where the request's project description came from, and a nudge when it may need writing again.
+
+    ``stale`` names the commits when Git shows the top-level README changed after the description
+    file last did. Many README edits do not change what a project is, so this only asks the
+    calling agent to look; nothing is refused.
+    """
+    text = project_description(project)
+    if project and "description" in project:
+        source = "file"
+    else:
+        source = "derived" if text else "none"
+    result = {"source": source, "text": text, "file": DESCRIPTION_FILE, "stale": None}
+    if source == "file" and config.project_root is not None:
+        root = config.project_root
+        written = git(root, "log", "-1", "--format=%H", "--", DESCRIPTION_FILE)
+        readme = git(root, "log", "-1", "--format=%H", "--", ":(icase)README*")
+        written, readme = (v.decode().strip() if v else "" for v in (written, readme))
+        if written and readme and written != readme and git(root, "merge-base", "--is-ancestor", written, readme) is not None:
+            result["stale"] = {"description_commit": written, "readme_commit": readme,
+                               "notice": f"The README changed in {readme[:12]} after {DESCRIPTION_FILE} last changed "
+                                         f"in {written[:12]}. If the project's purpose, scope or main languages "
+                                         f"changed, revise {DESCRIPTION_FILE}."}
+    return result
+
+
+def reader_context(context):
+    """The task context an independent reader is given: the project's description, not its files.
+
+    The captured project text (READMEs, manifests, source heads) stays in the snapshot; the reader
+    gets the observable parameters, the revision and the same description that retrieval uses.
+    """
+    result = deepcopy(context)
+    project = result.get("project_context")
+    if isinstance(project, dict):
+        result["project_context"] = {"parameters": project.get("parameters", {}), "revision": project.get("revision"),
+                                     "description": project_description(project)}
+    return result

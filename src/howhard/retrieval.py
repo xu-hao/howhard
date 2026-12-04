@@ -14,7 +14,7 @@ from time import monotonic
 
 import numpy as np
 
-from .context import digest
+from .context import digest, project_description
 from .validation import HowHardError
 
 CANDIDATES = 200
@@ -36,10 +36,16 @@ INSTRUCTION = (
 
 
 def task_text(task_type, context):
+    """What retrieval embeds and reranks for a task, a new one or a stored run's alike.
+
+    The task comes first, then its category, the project's observable characteristics and a short
+    description of the project, so all of them fit in the models' 512-token windows. The captured
+    project text itself (READMEs, manifests, source heads) stays in the snapshot only.
+    """
     project = context.get("project_context") or {}
     return (f"Task: {context.get('task_text', '')}\nTask category: {task_type}\n"
-            f"Project context: {project.get('text', '')}\n"
-            f"Project characteristics: {json.dumps(project.get('parameters', {}), sort_keys=True)}")
+            f"Project characteristics: {json.dumps(project.get('parameters', {}), sort_keys=True)}\n"
+            f"Project description: {project_description(project)}")
 
 
 def records(rows=(), memories=()):
@@ -91,17 +97,40 @@ class FastEmbedder:
         return result
 
 
+def window_cut(tokenizer):
+    """Cut each text of a pair to the cross-encoder's window before the pair is tokenized.
+
+    The tokenizer keeps the first ``max_length`` tokens of a pair, taking from the longer text
+    first, and also builds every overflowing piece of what it drops: for two 16 KiB texts that
+    is dozens of pieces per pair, and gigabytes over a batch of records. Neither text can
+    contribute more than ``max_length`` tokens to what is kept, so cutting each to that many
+    first keeps the same tokens (to within one, when both texts are longer than the window and
+    the split between them ties) while bounding the overflow by the window.
+    """
+    from tokenizers import Tokenizer
+    window = (tokenizer.truncation or {}).get("max_length") or 512
+    counter = Tokenizer.from_str(tokenizer.to_str())
+    counter.no_truncation()
+    counter.no_padding()
+
+    def cut(text):
+        offsets = counter.encode(text, add_special_tokens=False).offsets
+        return text if len(offsets) <= window else text[:offsets[window][0]]
+    return cut
+
+
 class FastEmbedReranker:
     """Compact CPU cross-encoder; frozen INT8 weights, no generative instructions."""
 
     def __init__(self, cache_directory, *, model=RERANK_MODEL, revision=RERANK_REVISION,
-                 model_file=RERANK_FILE, threads=2, batch_size=16):
+                 model_file=RERANK_FILE, threads=2, batch_size=1):
         self.cache_directory, self.model = cache_directory, None
         self.model_name, self.revision, self.model_file = model, revision, model_file
         self.threads, self.batch_size = threads, batch_size
         fingerprint = digest(["fastembed-0.9.1", model, revision, model_file])
         self.identity = f"{model}@{revision}:{model_file}:{fingerprint}"
         self.alias = "howhard/" + fingerprint
+        self._cut = None
 
     def score(self, query, documents):
         if not documents:
@@ -121,7 +150,9 @@ class FastEmbedReranker:
             self.model = TextCrossEncoder(
                 model_name=self.alias, specific_model_path=str(path), threads=self.threads,
                 providers=["CPUExecutionProvider"])
-        return list(self.model.rerank(query, documents, batch_size=self.batch_size))
+            self._cut = window_cut(self.model.model.tokenizer)
+        cut = self._cut
+        return list(self.model.rerank(cut(query), [cut(d) for d in documents], batch_size=self.batch_size))
 
 
 class QwenReranker:

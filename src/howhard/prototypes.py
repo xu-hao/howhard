@@ -88,6 +88,8 @@ def synthesize_representative(task_type, context):
             "fingerprint": proj["fingerprint"],
             "truncated": bool(proj.get("truncated") or len(raw_text) > 2048),
         }
+        if "description" in proj:  # A written description stays with the run that captured it.
+            rep_context["description"] = proj["description"]
     else:
         rep_context = None
     return {

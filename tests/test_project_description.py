@@ -1,0 +1,151 @@
+"""The project description that retrieval and the independent reader see instead of project files."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from tokenizers.implementations import BertWordPieceTokenizer
+
+from conftest import inventory
+from howhard import Engine, load_config
+from howhard.context import DESCRIPTION_FILE, capture_project, derived_description, project_description
+from howhard.retrieval import records, task_text
+from howhard.validation import HowHardError
+
+# The default reranker's own vocabulary: token counts here are the ones the model sees.
+VOCAB = Path(__file__).parent / "fixtures" / "reranker-vocab.txt"
+
+README = """# widget
+
+[![build](https://ci.example/badge.svg)](https://ci.example)
+<img src="logo.png" width="80" alt="widget logo">
+
+*A tagline that says what widget is for.*
+
+[Read the documentation](https://docs.example).
+
+Widget turns ledger exports into reconciled monthly statements. It reads CSV and
+OFX files, matches transactions across accounts, and flags the ones it cannot match.
+
+## Install
+
+```sh
+pip install widget
+```
+"""
+DERIVED = ("A tagline that says what widget is for. Widget turns ledger exports into reconciled monthly "
+           "statements. It reads CSV and OFX files, matches transactions across accounts, and flags the ones "
+           "it cannot match.")
+# Usage sections long enough to fill the snapshot's documentation half on their own.
+LONG = "\n".join(f"## Usage {i}\n\nRun `widget reconcile --month {i}` to rebuild statement {i} from the ledger "
+                 f"exports, then review the unmatched transactions it lists before closing the month.\n"
+                 for i in range(80))
+
+
+def git(directory, *args):
+    subprocess.run(["git", "-C", str(directory), "-c", "user.name=Test", "-c", "user.email=test@example.test", *args],
+                   check=True, capture_output=True)
+
+
+def test_record_text_keeps_characteristics_and_description_inside_the_reranker_window(tmp_path):
+    (tmp_path / "README.md").write_text(README + LONG)
+    snapshot = capture_project(load_config(directory=tmp_path))
+    assert len(snapshot["text"]) > 8000 and "pip install widget" in snapshot["text"]
+    text = task_text("bugfix", {"task_text": "Fix the rounding of reconciled monthly totals", "project_context": snapshot})
+    # Characteristics and description follow the task and its category, with no project files between.
+    assert text == ("Task: Fix the rounding of reconciled monthly totals\nTask category: bugfix\n"
+                    f"Project characteristics: {json.dumps(snapshot['parameters'], sort_keys=True)}\n"
+                    f"Project description: {DERIVED}")
+    tokens = BertWordPieceTokenizer(str(VOCAB), lowercase=True).encode(text).ids
+    assert len(tokens) <= 512  # Special tokens included: nothing of the record is cut off.
+
+
+def test_description_is_derived_the_same_way_from_a_stored_record_and_a_fresh_capture(tmp_path):
+    (tmp_path / "README.md").write_text(README)
+    engine = Engine(directory=tmp_path)
+    fresh = capture_project(engine.config)
+    assert "description" not in fresh and project_description(fresh) == DERIVED
+    chosen = engine.pick("bookkeeping", task_text="update the documentation", seed=1, native_candidates=inventory())
+    engine.observe("bookkeeping", chosen["chosen"]["model"], chosen["chosen"]["effort"], "clean",
+                   decision=chosen["decision_id"], id="run-1")
+    # The project moves on; the stored run keeps the snapshot it was captured with.
+    (tmp_path / "README.md").write_text("# widget\n\nA rewrite that does something else entirely now.\n")
+    engine.refresh()
+    [stored] = [r for r in engine.rows if r["id"] == "run-1"]
+    assert stored["project_context"] == fresh
+    [record] = records(rows=[stored])
+    assert record["text"] == task_text("bookkeeping", {"task_text": "update the documentation", "project_context": fresh})
+    assert record["text"].endswith(f"Project description: {DERIVED}")
+
+
+def test_description_file_is_captured_used_and_bounded(tmp_path):
+    (tmp_path / "README.md").write_text(README)
+    (tmp_path / DESCRIPTION_FILE).write_text("  Widget reconciles ledger exports into monthly statements.\n"
+                                             "It is a Python library with a command line.  \n")
+    snapshot = capture_project(load_config(directory=tmp_path))
+    assert snapshot["description"] == ("Widget reconciles ledger exports into monthly statements.\n"
+                                       "It is a Python library with a command line.")
+    written = "Widget reconciles ledger exports into monthly statements. It is a Python library with a command line."
+    assert project_description(snapshot) == written
+    assert task_text("bugfix", {"task_text": "x", "project_context": snapshot}).endswith(f"Project description: {written}")
+    (tmp_path / DESCRIPTION_FILE).write_text("word " * 250)
+    with pytest.raises(HowHardError, match=r"\.howhard-description: 1,249 characters; shorten it to at most 1,000"):
+        capture_project(load_config(directory=tmp_path))
+    (tmp_path / DESCRIPTION_FILE).write_text(" \n")  # An empty file is no description.
+    assert "description" not in capture_project(load_config(directory=tmp_path))
+
+
+def test_independent_reader_gets_the_description_not_the_project_files(tmp_path):
+    (tmp_path / "README.md").write_text(README + LONG)
+    (tmp_path / DESCRIPTION_FILE).write_text("Widget reconciles ledger exports into monthly statements.\n")
+    pending = Engine(directory=tmp_path).prepare("bookkeeping", "update the documentation", native_candidates=inventory())
+    project = pending["baseline_request"]["context"]["project_context"]
+    assert project["description"] == "Widget reconciles ledger exports into monthly statements."
+    assert set(project) == {"parameters", "revision", "description"}
+    assert "pip install widget" not in json.dumps(pending["baseline_request"])
+    assert pending["project_description"] == {"source": "file", "file": DESCRIPTION_FILE, "stale": None,
+                                              "text": "Widget reconciles ledger exports into monthly statements."}
+
+
+def test_context_names_the_commits_when_the_readme_changed_after_the_description(tmp_path):
+    (tmp_path / "README.md").write_text(README)
+    (tmp_path / DESCRIPTION_FILE).write_text("Widget reconciles ledger exports into monthly statements.\n")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "describe")
+    engine = Engine(directory=tmp_path)
+
+    def notice():
+        return engine.prepare("bookkeeping", "update the documentation", native_candidates=inventory())["project_description"]
+
+    assert notice()["stale"] is None
+    (tmp_path / "README.md").write_text(README + "\nWidget now also exports statements as PDF.\n")
+    git(tmp_path, "commit", "-qam", "readme")
+    head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD", "HEAD~1"], capture_output=True, text=True,
+                          check=True).stdout.split()
+    stale = notice()["stale"]
+    assert (stale["readme_commit"], stale["description_commit"]) == (head[0], head[1])
+    assert head[0][:12] in stale["notice"] and head[1][:12] in stale["notice"]
+    (tmp_path / DESCRIPTION_FILE).write_text("Widget reconciles ledger exports into monthly statements and PDFs.\n")
+    git(tmp_path, "commit", "-qam", "describe again")
+    assert notice()["stale"] is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    pytest.param(README + LONG, DERIVED, id="readme-opening-prose"),
+    pytest.param("# widget\n\n- Reconciles ledger exports.\n- Flags unmatched transactions\n  across accounts\n\n## Use\n",
+                 "Reconciles ledger exports. Flags unmatched transactions across accounts.", id="list-items"),
+    pytest.param('[project]\nname = "widget"\ndescription = "Reconcile ledger exports into monthly statements"\n'
+                 "# widget\n\n## Install\n\n```sh\npip install widget\n```\n",
+                 "Reconcile ledger exports into monthly statements", id="manifest-fallback"),
+    pytest.param('import os\n"""Widget internals for matching transactions."""\n'
+                 "Indexes are rebuilt on each run and never stored anywhere at all.\n", "", id="source-heads-only"),
+    pytest.param("# widget\n\n" + " ".join(f"Sentence {i} explains one more thing that widget does for its users." for i in range(20)),
+                 # Each sentence is 67 characters: eight make 543, a ninth would make 611.
+                 " ".join(f"Sentence {i} explains one more thing that widget does for its users." for i in range(8)),
+                 id="cut-on-a-sentence-boundary"),
+    pytest.param("# widget\n\nWidget reconciles ledger exports for accounts in\n| a | table |\n", "", id="unfinished-sentence-dropped"),
+])
+def test_derived_description(text, expected):
+    assert derived_description(text) == expected

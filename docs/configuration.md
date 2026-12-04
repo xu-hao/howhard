@@ -96,8 +96,10 @@ Select the reranker in user/application-owned `howhard.toml`:
 reranker = "fast"
 ```
 
-`fast` is the default MiniLM-L4 INT8 ONNX cross-encoder, using two CPU threads and
-batches of 16 with a 512-token combined window. Set `reranker = "qwen"` to choose
+`fast` is the default MiniLM-L4 INT8 ONNX cross-encoder, using two CPU threads, one
+pair per batch and a 512-token combined window. ONNX Runtime keeps the working memory of
+its largest batch until the process ends: a batch of 16 window-length pairs holds about
+1 GB, a single pair about 60 MB, and on two threads larger batches score no faster. Set `reranker = "qwen"` to choose
 the slower instruction-aware Qwen3-Reranker-0.6B instead; install `howhard[qwen]`
 for that backend. Configured Qwen defaults to two CPU threads, batches of four and
 an 8,192-token window. These are explicit fixed choices: there is no automatic
@@ -115,7 +117,7 @@ model = "Xenova/ms-marco-MiniLM-L-6-v2"
 revision = "a09144355adeed5f58c8ed011d209bf8ee5a1fec"
 model_file = "onnx/model_quantized.onnx"
 threads = 2
-batch_size = 16
+batch_size = 1
 ```
 
 `model_file` is fast-backend-only and must be a relative `.onnx` artifact path inside
