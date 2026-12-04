@@ -203,3 +203,69 @@ def test_an_uncommitted_revision_of_the_description_is_not_stale(tmp_path):
 ])
 def test_derived_description_review_cases(text, expected):
     assert derived_description(text) == expected
+
+
+def captured(tmp_path, files):
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(content)
+    return project_description(capture_project(load_config(directory=tmp_path)))
+
+
+def test_description_stops_at_the_end_of_the_top_level_readme(tmp_path):
+    assert captured(tmp_path, {
+        "README.md": "# widget\n\nWidget reconciles ledger exports into statements.\n",
+        ".devcontainer/README.md": "This folder holds the development container settings for contributors.\n",
+        "Docs/README.md": "Build the docs with sphinx before you publish them anywhere.\n",
+    }) == "Widget reconciles ledger exports into statements."
+
+
+def test_a_readme_that_ends_without_a_full_stop_still_describes_the_project(tmp_path):
+    assert captured(tmp_path, {"README.md": "# widget\n\nWidget reconciles ledger exports into monthly statements"}) == (
+        "Widget reconciles ledger exports into monthly statements.")
+
+
+def test_the_english_readme_is_preferred_to_a_translation(tmp_path):
+    assert captured(tmp_path, {
+        "README.cn.md": "# 工具\n\n这是一个用于对账的工具。它读取CSV文件。\n",
+        "README.md": "# widget\n\nWidget reconciles ledger exports into monthly statements.\n",
+    }) == "Widget reconciles ledger exports into monthly statements."
+
+
+def test_readme_prose_that_starts_like_code_is_still_prose(tmp_path):
+    assert captured(tmp_path, {"README.md": "# widget\n\nUPDATE your ledgers once a month and widget reconciles them.\n",
+                               "widget.sql": "-- Schema for the ledger tables\nCREATE TABLE ledger (id int);\n"}) == (
+        "UPDATE your ledgers once a month and widget reconciles them.")
+
+
+@pytest.mark.parametrize("text,expected", [
+    pytest.param("# setuptools\n\nSetuptools packages Python projects for distribution.\n",
+                 "Setuptools packages Python projects for distribution.", id="title-word-like-an-aside"),
+    pytest.param("Installer\n=========\n\nInstaller places applications on managed laptops.\n",
+                 "Installer places applications on managed laptops.", id="underlined-title-like-an-aside"),
+    pytest.param("# Release Please\n\nRelease Please writes release pull requests from commit history.\n\n"
+                 "## Overview\n\nA later section that is not the opening prose.\n",
+                 "Release Please writes release pull requests from commit history.", id="title-before-a-later-section"),
+    pytest.param("# widget\n\n## Supported formats\n\nWidget reads CSV and OFX ledger exports from most banks.\n",
+                 "Widget reads CSV and OFX ledger exports from most banks.", id="supported-is-not-support"),
+    pytest.param("Widget\n======\n\n.. note::\n\n   This project is archived and unmaintained now.\n\n"
+                 "Widget reconciles ledger exports.\n", "Widget reconciles ledger exports.", id="restructuredtext-note-body"),
+])
+def test_derived_description_second_review_cases(text, expected):
+    assert derived_description(text) == expected
+
+
+def test_a_readme_cut_by_the_capture_limit_keeps_only_finished_sentences(tmp_path):
+    (tmp_path / "README.md").write_text("# widget\n\nWidget reconciles ledger exports into monthly statements. "
+                                        + "and more " * 2000)
+    snapshot = capture_project(load_config(directory=tmp_path))
+    assert len(snapshot["text"]) <= 16384 and snapshot["text"].endswith("\f…")
+    assert project_description(snapshot) == "Widget reconciles ledger exports into monthly statements."
+    # A README that fills the documentation half exactly is whole: its last sentence stays.
+    budget = 16384 // 2
+    tail = "Widget reconciles ledger exports. It reads CSV files"
+    head = "\f" + "README.md" + "\n"
+    (tmp_path / "README.md").write_text(" " * (budget - len(head) - 2 - len(tail)) + tail)
+    snapshot = capture_project(load_config(directory=tmp_path))
+    assert snapshot["text"].endswith(tail + "\n\f")
+    assert project_description(snapshot) == "Widget reconciles ledger exports. It reads CSV files."

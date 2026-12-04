@@ -17,7 +17,10 @@ environments, dependency trees and build output is excluded.
 
 The snapshot records parameters, bounded project text, the current Git revision when
 available, a fingerprint, whether the file limit was reached and, when the project has one,
-its description file. The fingerprint also
+its description file. The project text holds the README and manifest files, the top-level
+README first, then the heads of source files. A line of a form feed and the file's path starts
+each README or manifest, and a form feed alone ends them, followed by `…` when a capture limit
+cut the last one; text stored before 7.1.0 has no such marks. The fingerprint also
 tracks file sizes and modification times; revision alone would miss working-tree edits.
 Parameters are observable proxies, such as source suffix diversity for language count
 and file naming for test presence. A bounded working-tree scan is not a semantic model
@@ -50,16 +53,20 @@ library and command line with an SQLite store.
 - **Captured per decision.** The snapshot keeps the file's text as `description`, so a
   stored run keeps the description it was made with; later edits do not change it.
 - **Fallback.** Without the file, the description is derived from the snapshot's project
-  text, which starts with the top-level README. It is the README's opening prose: titles,
-  badges, images, HTML and its comments, reStructuredText directives, code blocks and lines
-  of only links are skipped, list items are kept, and sections about installing, usage,
-  building, contributing or the license are passed over. It is cut on a sentence boundary
-  at about 600 characters, and a sentence the text breaks off is dropped. Without such prose
-  it is the manifest's `description` (for example in `pyproject.toml` or `package.json`);
-  comments and docstrings at the head of source files are never used. Runs stored before
-  the file existed, or by earlier versions, get their description the same way from their
-  own stored text; nothing stored is rewritten. A matched prototype keeps the description of
-  the run it represents.
+  text. It is the opening prose of the top-level README (`README.md`, then `README.rst`,
+  `README.txt` and `README` before translations such as `README.cn.md`), read to that file's
+  end and no further: titles, badges, images, HTML and its comments, reStructuredText
+  directives with their bodies, code blocks and lines of only links are skipped, list items
+  are kept, and sections about installing, usage, building, testing, contributing or the
+  license are passed over (the document's own title is never treated as such a section). It
+  is cut on a sentence boundary at about 600 characters, and a sentence a capture limit broke
+  off is dropped. Without such prose it is the manifest's `description` (for example in
+  `pyproject.toml` or `package.json`); comments and docstrings at the head of source files are
+  never used. Runs stored before the file existed, or by earlier versions, get their
+  description the same way from their own stored text; nothing stored is rewritten. Text
+  stored before 7.1.0 has no file marks, so its README is read from the start of the text up
+  to the first line of source code. A matched prototype keeps the description of the run it
+  represents.
 - **Keeping it current.** The description is an ordinary repository file: revise it when a
   change alters the project's purpose, scope or main languages. `context` reports where the
   request's description came from in `project_description`: `source` is `file`, `derived` or

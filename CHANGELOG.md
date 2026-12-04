@@ -24,7 +24,9 @@
   file the description is derived from the README's opening prose (passing over badges,
   comments, and install, usage and license sections), or else from the manifest's
   `description`, for new and stored runs alike. New snapshots put the top-level README first
-  in their project text, ahead of READMEs in subfolders. The independent reader now gets
+  in their project text and mark where each README and manifest starts, so the description
+  is read from that README alone. The marks change the text, and with it the fingerprint, of
+  every project once after upgrading. The independent reader now gets
   the description, the project's parameters and its revision in place of a README excerpt.
   `context` output reports the description's source in `project_description`, and names the
   commits when the README changed after the description file last did. The howhard skill

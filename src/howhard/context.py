@@ -195,9 +195,15 @@ def capture_project(config, overrides=None, *, required_path=None):
         except OSError:
             continue
     budget = SETTINGS["text_limit"] // 2
-    # The top-level README leads: the project description is read from the start of the text.
-    descriptors.sort(key=lambda item: ("/" in item[0] or not item[0].lower().startswith("readme"), item[0]))
-    documentation = "\n".join(content for _, content in descriptors)[:budget]
+    # Each README and manifest starts with a file mark, the top-level README first; an end mark
+    # says whether the last of them was cut. The project description is read from these marks.
+    descriptors.sort(key=lambda item: _document_rank(item[0]))
+    documentation = "\n".join(f"{FILE_MARK}{path}\n{content.replace(FILE_MARK, '')}" for path, content in descriptors)
+    if documentation:
+        end = "\n" + FILE_MARK
+        if len(documentation) + len(end) > budget:
+            documentation, end = documentation[:budget - len(end) - 1], end + "…"
+        documentation += end
     source_text = "\n".join(snippets)[:budget - 1]
     text = "\n".join(part for part in (documentation, source_text) if part)
     params.update(overrides or {})
@@ -232,19 +238,53 @@ def validate_row_context(row, where):
             raise HowHardError(f"{where}.{exc}") from exc
 
 
-# The derived description: the opening prose of the README at the start of a snapshot's text.
-# The text joins README and manifest files, then the heads of source files, without file markers,
-# so the same reading applies to a fresh snapshot and to one stored years ago.
+# A snapshot's text holds its README and manifest files, then the heads of its source files. Since
+# 7.1.0 a line of a form feed and the file's path starts each README or manifest, and a form feed
+# alone ends them (followed by "…" when the last was cut). Text stored before has no marks.
+FILE_MARK = "\f"
+# Top-level README names in the order a description is read from them; other READMEs follow.
+README_NAMES = ("readme.md", "readme.rst", "readme.txt", "readme", "readme.markdown")
+
+
+def _document_rank(path):
+    """Sort key: top-level READMEs first, the usual names before translations, then the rest."""
+    lower = path.lower()
+    if "/" in path or not lower.startswith("readme"):
+        return (2, 0, path)
+    return (0, README_NAMES.index(lower), path) if lower in README_NAMES else (1, 0, path)
+
+
+def _documents(text):
+    """The marked files of ``text`` as ``(path, content, whole)``, or None for unmarked text."""
+    if not text.startswith(FILE_MARK):
+        return None
+    documents, path, lines = [], None, []
+    for line in text.split("\n"):
+        if line.startswith(FILE_MARK):
+            if path is not None:
+                documents.append((path, "\n".join(lines), line != FILE_MARK + "…"))
+            path, lines = line[1:], []
+            if path in ("", "…"):
+                return documents
+        else:
+            lines.append(line)
+    if path is not None:
+        documents.append((path, "\n".join(lines), False))
+    return documents
+
+
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _HEADING = re.compile(r"^\s*#")
 # A Markdown setext or reStructuredText title underline: a run of one punctuation character.
 _UNDERLINE = re.compile(r"^\s*([=\-~^*+#\"'`])\1{2,}\s*$")
 # Sections whose prose says how to install, use or contribute, not what the project is.
-_ASIDE = re.compile(r"\b(install|licen[cs]e|contribut|usage|quick ?start|getting started|build|testing|develop|setup|"
-                    r"requirements|change ?log|release|contents|support|faq|credits|acknowledg|authors|citation|citing|"
-                    r"security|roadmap|todo)", re.I)
-# reStructuredText directives and comments, and the indented options under them.
-_DIRECTIVE = re.compile(r"^\s*\.\.(\s|$)|^\s+:[\w-]+:")
+# Whole words only, and never the document's own title, which names the project.
+_ASIDE = re.compile(r"\b(install(ation|ing)?|licen[cs](e|es|ing)|contribut(e|ing|ors?|ions?)|usage|quick ?start|"
+                    r"getting started|build(ing)?|testing|tests?|development|setup|set up|requirements|change ?log|"
+                    r"releases?|release notes|(table of )?contents|support|faq|credits|acknowledge?ments|authors|"
+                    r"citation|citing|security|roadmap|to ?do)\b", re.I)
+# A reStructuredText directive or comment; its indented options and body follow it.
+_DIRECTIVE = re.compile(r"^(\s*)\.\.(\s|$)")
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _LIST = re.compile(r"^\s*([*+\-]|\d+[.)])\s+")
 # Tables, quotes, shell prompts, JSON lines and comment openers. Wrapped prose can begin a line
@@ -311,14 +351,34 @@ def _closed(paragraph):
 
 
 def derived_description(text):
-    """The opening prose of the project's README in ``text``, or else its manifest's description.
+    """The opening prose of the project's top-level README in ``text``, or else its manifest's description.
 
     Prose lines and list items from the first one on are kept until the next heading, code block,
     table, quote or other non-prose line, then cut on a sentence boundary at about 600 characters.
-    Titles, images, badges, HTML and lines of only links are skipped. A line of source code before
-    any prose ends the search: the README is over and the heads of source files have begun.
+    Titles, images, badges, HTML, directives and lines of only links are skipped, and so are
+    sections about installing, usage, building, contributing or the license.
     """
     limit = SETTINGS["description_chars"]
+    documents = _documents(text)
+    if documents is None:
+        # Unmarked text, stored before 7.1.0: a README, if any, is at its start, and source heads
+        # end it; the text may have been cut mid-sentence.
+        prose, manifests = _opening_prose(text, limit, whole=False, code_ends=True), text
+    else:
+        readmes = sorted((d for d in documents if _document_rank(d[0])[0] < 2), key=lambda d: _document_rank(d[0]))
+        prose = _opening_prose(readmes[0][1], limit, whole=readmes[0][2], code_ends=False) if readmes else ""
+        manifests = "\n".join(content for path, content, _ in documents if _document_rank(path)[0] == 2)
+    if prose:
+        return prose
+    found = _MANIFEST.search(manifests)
+    if found:
+        written = re.sub(r"\\(.)", r"\1", found.group(1))
+        return _sentences(re.sub(r"\s+", " ", written).strip(), limit)
+    return ""
+
+
+def _opening_prose(text, limit, *, whole, code_ends):
+    """The first prose paragraphs of README ``text``; ``whole`` says no capture limit cut it."""
     fenced, paragraphs, current = False, [], []
 
     def flush(interrupted=False):
@@ -333,7 +393,8 @@ def derived_description(text):
             current.clear()
 
     lines = text.splitlines()
-    commented = aside = False
+    commented = aside = titled = False
+    directive = None  # The indentation of the directive whose body is being skipped.
     for index, raw in enumerate(lines):
         collecting = bool(paragraphs or current)
         if commented or raw.lstrip().startswith("<!--"):
@@ -347,20 +408,28 @@ def derived_description(text):
             continue
         if fenced:
             continue
+        if directive is not None:
+            if not raw.strip() or len(raw) - len(raw.lstrip()) > directive:
+                continue
+            directive = None
         if not raw.strip():
             flush()
+            continue
+        opened = _DIRECTIVE.match(raw)
+        if opened:
+            directive = len(opened.group(1))
             continue
         if _UNDERLINE.match(raw):
             continue  # Its title was the line before.
         following = lines[index + 1] if index + 1 < len(lines) else ""
         title = _HEADING.match(raw) or (_UNDERLINE.match(following) and len(following.strip()) >= len(raw.strip()) / 2)
-        if _CODE.match(raw) or (collecting and (title or _OTHER.match(raw))):
+        if (code_ends and _CODE.match(raw)) or (collecting and (title or _OTHER.match(raw))):
             flush(interrupted=True)
             break
         if title:
-            aside = bool(_ASIDE.search(raw))
+            aside, titled = titled and bool(_ASIDE.search(raw)), True
             continue
-        if aside or _OTHER.match(raw) or _DIRECTIVE.match(raw) or _decoration(raw):
+        if aside or _OTHER.match(raw) or _decoration(raw):
             continue
         item = _LIST.match(raw)
         words = _words(raw[item.end():] if item else raw, continuing=bool(current) and not item)
@@ -373,14 +442,8 @@ def derived_description(text):
             flush()  # Each item is a paragraph; its indented continuation lines join it.
         current.append(words)
     else:
-        flush(interrupted=True)  # The text may have been cut mid-sentence by a capture limit.
-    if paragraphs:
-        return _sentences(" ".join(paragraphs), limit)
-    found = _MANIFEST.search(text)
-    if found:
-        written = re.sub(r"\\(.)", r"\1", found.group(1))
-        return _sentences(re.sub(r"\s+", " ", written).strip(), limit)
-    return ""
+        flush(interrupted=not whole)  # A capture limit may have cut the last sentence.
+    return _sentences(" ".join(paragraphs), limit) if paragraphs else ""
 
 
 def project_description(project):
