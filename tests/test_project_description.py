@@ -250,6 +250,8 @@ def test_readme_prose_that_starts_like_code_is_still_prose(tmp_path):
                  "Widget reads CSV and OFX ledger exports from most banks.", id="supported-is-not-support"),
     pytest.param("Widget\n======\n\n.. note::\n\n   This project is archived and unmaintained now.\n\n"
                  "Widget reconciles ledger exports.\n", "Widget reconciles ledger exports.", id="restructuredtext-note-body"),
+    pytest.param("## Installation\n\npip install widget now please.\n\n## About\n\nWidget reconciles ledger exports.\n",
+                 "Widget reconciles ledger exports.", id="section-heading-is-not-a-title"),
 ])
 def test_derived_description_second_review_cases(text, expected):
     assert derived_description(text) == expected

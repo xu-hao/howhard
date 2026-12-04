@@ -427,7 +427,9 @@ def _opening_prose(text, limit, *, whole, code_ends):
             flush(interrupted=True)
             break
         if title:
-            aside, titled = titled and bool(_ASIDE.search(raw)), True
+            # The document's own title: a first heading of level one, or underlined.
+            document_title = not titled and not re.match(r"^\s*##", raw)
+            aside, titled = not document_title and bool(_ASIDE.search(raw)), True
             continue
         if aside or _OTHER.match(raw) or _decoration(raw):
             continue

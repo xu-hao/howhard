@@ -58,7 +58,7 @@ library and command line with an SQLite store.
   end and no further: titles, badges, images, HTML and its comments, reStructuredText
   directives with their bodies, code blocks and lines of only links are skipped, list items
   are kept, and sections about installing, usage, building, testing, contributing or the
-  license are passed over (the document's own title is never treated as such a section). It
+  license are passed over (the document's own title, a first heading of level one or an underlined one, is never treated as such a section). It
   is cut on a sentence boundary at about 600 characters, and a sentence a capture limit broke
   off is dropped. Without such prose it is the manifest's `description` (for example in
   `pyproject.toml` or `package.json`); comments and docstrings at the head of source files are
