@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 7.1.0 — 2026-12-04
+
+A minor release: a routing call uses a fraction of the memory, and retrieval and the
+independent reader see a short project description instead of the project's files.
+
+### Upgrade notes
+
+- **Upgrade every host that shares a store together.** A snapshot captured with a
+  `.howhard-description` file has a `description` key that 7.0.0 refuses, so a 7.0.0 host
+  reading a store that 7.1.0 wrote such a run into fails. Stores and receipts written by
+  7.0.0 keep loading in 7.1.0.
+- **The first routing call is slower once.** It embeds every stored run again under the new
+  retrieval text: on one 111 MB store, 1.0 GB and 20 seconds.
+- **Prepare requests again if one is refused as changed.** New snapshots mark file
+  boundaries in their project text, so every project's fingerprint changes once; a request
+  prepared before the upgrade and finished after it may be refused once. Run
+  `howhard context` again.
+- **Optionally describe the project.** Write a few factual sentences into
+  `.howhard-description` and commit it; without the file, the description is derived from
+  the README.
+
+### Changes
 
 - **A routing call needs a fraction of the memory (#184).** The reranker was tokenizing
   pairs of the new task's text and each stored run's text at full length, and each text
