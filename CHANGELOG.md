@@ -21,8 +21,10 @@
 - **Project description (#184).** Write a few factual sentences on what the project is into
   `.howhard-description` at the repository's top level (at most 1,000 characters; longer is
   refused). Each decision captures it, so stored runs keep their own wording. Without the
-  file the description is derived from the README's opening prose, or else from the
-  manifest's `description`, for new and stored runs alike. The independent reader now gets
+  file the description is derived from the README's opening prose (passing over badges,
+  comments, and install, usage and license sections), or else from the manifest's
+  `description`, for new and stored runs alike. New snapshots put the top-level README first
+  in their project text, ahead of READMEs in subfolders. The independent reader now gets
   the description, the project's parameters and its revision in place of a README excerpt.
   `context` output reports the description's source in `project_description`, and names the
   commits when the README changed after the description file last did. The howhard skill

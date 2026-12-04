@@ -195,7 +195,9 @@ def capture_project(config, overrides=None, *, required_path=None):
         except OSError:
             continue
     budget = SETTINGS["text_limit"] // 2
-    documentation = "\n".join(content for _, content in sorted(descriptors))[:budget]
+    # The top-level README leads: the project description is read from the start of the text.
+    descriptors.sort(key=lambda item: ("/" in item[0] or not item[0].lower().startswith("readme"), item[0]))
+    documentation = "\n".join(content for _, content in descriptors)[:budget]
     source_text = "\n".join(snippets)[:budget - 1]
     text = "\n".join(part for part in (documentation, source_text) if part)
     params.update(overrides or {})
@@ -234,12 +236,21 @@ def validate_row_context(row, where):
 # The text joins README and manifest files, then the heads of source files, without file markers,
 # so the same reading applies to a fresh snapshot and to one stored years ago.
 _FENCE = re.compile(r"^\s*(```|~~~)")
-_HEADING = re.compile(r"^\s*(#|[=\-]{3,}\s*$)")
+_HEADING = re.compile(r"^\s*#")
+# A Markdown setext or reStructuredText title underline: a run of one punctuation character.
+_UNDERLINE = re.compile(r"^\s*([=\-~^*+#\"'`])\1{2,}\s*$")
+# Sections whose prose says how to install, use or contribute, not what the project is.
+_ASIDE = re.compile(r"\b(install|licen[cs]e|contribut|usage|quick ?start|getting started|build|testing|develop|setup|"
+                    r"requirements|change ?log|release|contents|support|faq|credits|acknowledg|authors|citation|citing|"
+                    r"security|roadmap|todo)", re.I)
+# reStructuredText directives and comments, and the indented options under them.
+_DIRECTIVE = re.compile(r"^\s*\.\.(\s|$)|^\s+:[\w-]+:")
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _LIST = re.compile(r"^\s*([*+\-]|\d+[.)])\s+")
 # Tables, quotes, shell prompts, JSON lines and comment openers. Wrapped prose can begin a line
 # with almost anything else, such as a parenthesis.
 _OTHER = re.compile(r"^\s*([|>${}\"/]|\*/)")
-_CODE = re.compile(r"^(#!|\"\"\"|'''|//|/\*|#include\b|package\s+[\w.]+;?\s*$|import\s+[\w.{*]"
+_CODE = re.compile(r"^([rRbBuUfF]{0,2}(\"\"\"|''')|#!|//|/\*|--\s|(CREATE|SELECT|INSERT|UPDATE|DELETE|ALTER|DROP)\s|#include\b|package\s+[\w.]+;?\s*$|import\s+[\w.{*]"
                    r"|from\s+[\w.]+\s+import\b|(pub\s+)?(fn|func|def|class|struct|enum|impl|interface)\s+\w"
                    r"|use\s+[\w:]+;|module\.exports|export\s+(default|const|function|class)\b|(const|let|var)\s+\w+\s*=)")
 _ASSIGNMENT = re.compile(r"^\s*[\w.\-\"]+\s*=")
@@ -261,7 +272,9 @@ def _words(line, continuing=False):
     words = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", words)
     words = re.sub(r"(?<!\w)_{1,2}([^_]+)_{1,2}(?!\w)", r"\1", words)
     words = re.sub(r"\s+", " ", words).strip()
-    if len(words.split()) < (1 if continuing else 3) or sum(c.isalpha() for c in words) < 0.6 * len(words.replace(" ", "")):
+    # Scripts written without spaces count about one word for every two characters.
+    count = len(words.split()) + len(_CJK.findall(words)) // 2
+    if count < (1 if continuing else 3) or sum(c.isalpha() for c in words) < 0.6 * len(words.replace(" ", "")):
         return None
     return words
 
@@ -272,11 +285,16 @@ def _decoration(line):
     return line.lstrip().startswith("<") or not re.search(r"[A-Za-z]{2}", rest)
 
 
+_END = r"[.!?。！？][\"')\]*_」』]*"
+
+
 def _sentences(text, limit):
     """Whole sentences of ``text`` up to ``limit`` characters; a first sentence over it is cut at a word."""
     kept = ""
-    for sentence in re.split(r"(?<=[.!?])\s+", text):
-        joined = f"{kept} {sentence}".strip()
+    for sentence in re.split(r"(?<=[.!?])\s+|(?<=[。！？])", text):
+        if not sentence:
+            continue
+        joined = kept + ("" if not kept or kept.endswith(("。", "！", "？")) else " ") + sentence
         if len(joined) > limit:
             break
         kept = joined
@@ -287,7 +305,7 @@ def _sentences(text, limit):
 
 def _closed(paragraph):
     """A paragraph ending as a sentence: a closing colon becomes a full stop, a bare end gains one."""
-    if re.search(r"[.!?][\"')\]*_]*$", paragraph):
+    if re.search(_END + "$", paragraph):
         return paragraph
     return paragraph.rstrip(":;,") + "."
 
@@ -307,14 +325,20 @@ def derived_description(text):
         """End the paragraph; one cut off by a non-prose line keeps only its finished sentences."""
         if current:
             paragraph = " ".join(current)
-            if interrupted and not re.search(r"[.!?:][\"')\]*_]*$", paragraph):
-                paragraph = paragraph[:max((m.end() for m in re.finditer(r"[.!?](?=\s)", paragraph)), default=0)]
+            if interrupted and not re.search(f"({_END}|:)$", paragraph):
+                ends = re.finditer(r"[.!?](?=\s)|[。！？]", paragraph)
+                paragraph = paragraph[:max((m.end() for m in ends), default=0)].strip()
             if paragraph:
                 paragraphs.append(_closed(paragraph))
             current.clear()
 
-    for raw in text.splitlines():
+    lines = text.splitlines()
+    commented = aside = False
+    for index, raw in enumerate(lines):
         collecting = bool(paragraphs or current)
+        if commented or raw.lstrip().startswith("<!--"):
+            commented = "-->" not in raw[raw.find("<!--") + 4 if not commented else 0:]
+            continue
         if _FENCE.match(raw):
             if collecting:
                 flush(interrupted=True)
@@ -326,10 +350,17 @@ def derived_description(text):
         if not raw.strip():
             flush()
             continue
-        if _CODE.match(raw) or (collecting and (_HEADING.match(raw) or _OTHER.match(raw))):
+        if _UNDERLINE.match(raw):
+            continue  # Its title was the line before.
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        title = _HEADING.match(raw) or (_UNDERLINE.match(following) and len(following.strip()) >= len(raw.strip()) / 2)
+        if _CODE.match(raw) or (collecting and (title or _OTHER.match(raw))):
             flush(interrupted=True)
             break
-        if _HEADING.match(raw) or _OTHER.match(raw) or _decoration(raw):
+        if title:
+            aside = bool(_ASIDE.search(raw))
+            continue
+        if aside or _OTHER.match(raw) or _DIRECTIVE.match(raw) or _decoration(raw):
             continue
         item = _LIST.match(raw)
         words = _words(raw[item.end():] if item else raw, continuing=bool(current) and not item)
@@ -341,7 +372,8 @@ def derived_description(text):
         if item:
             flush()  # Each item is a paragraph; its indented continuation lines join it.
         current.append(words)
-    flush()
+    else:
+        flush(interrupted=True)  # The text may have been cut mid-sentence by a capture limit.
     if paragraphs:
         return _sentences(" ".join(paragraphs), limit)
     found = _MANIFEST.search(text)
@@ -382,7 +414,9 @@ def description_notice(config, project):
         written = git(root, "log", "-1", "--format=%H", "--", DESCRIPTION_FILE)
         readme = git(root, "log", "-1", "--format=%H", "--", ":(icase)README*")
         written, readme = (v.decode().strip() if v else "" for v in (written, readme))
-        if written and readme and written != readme and git(root, "merge-base", "--is-ancestor", written, readme) is not None:
+        revising = git(root, "status", "--porcelain", "--", DESCRIPTION_FILE)
+        if (written and readme and written != readme and not revising
+                and git(root, "merge-base", "--is-ancestor", written, readme) is not None):
             result["stale"] = {"description_commit": written, "readme_commit": readme,
                                "notice": f"The README changed in {readme[:12]} after {DESCRIPTION_FILE} last changed "
                                          f"in {written[:12]}. If the project's purpose, scope or main languages "

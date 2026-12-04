@@ -50,19 +50,23 @@ library and command line with an SQLite store.
 - **Captured per decision.** The snapshot keeps the file's text as `description`, so a
   stored run keeps the description it was made with; later edits do not change it.
 - **Fallback.** Without the file, the description is derived from the snapshot's project
-  text: the README's opening prose, skipping its title, badges, images, HTML, headings,
-  code blocks and lines of only links, with list items kept, cut on a sentence boundary at
-  about 600 characters. Without such prose it is the manifest's `description` (for example
-  in `pyproject.toml` or `package.json`). Runs stored before the file existed, or by earlier
-  versions, get their description the same way from their own stored text; nothing stored
-  is rewritten.
+  text, which starts with the top-level README. It is the README's opening prose: titles,
+  badges, images, HTML and its comments, reStructuredText directives, code blocks and lines
+  of only links are skipped, list items are kept, and sections about installing, usage,
+  building, contributing or the license are passed over. It is cut on a sentence boundary
+  at about 600 characters, and a sentence the text breaks off is dropped. Without such prose
+  it is the manifest's `description` (for example in `pyproject.toml` or `package.json`);
+  comments and docstrings at the head of source files are never used. Runs stored before
+  the file existed, or by earlier versions, get their description the same way from their
+  own stored text; nothing stored is rewritten. A matched prototype keeps the description of
+  the run it represents.
 - **Keeping it current.** The description is an ordinary repository file: revise it when a
   change alters the project's purpose, scope or main languages. `context` reports where the
   request's description came from in `project_description`: `source` is `file`, `derived` or
   `none`, with the `text` used. When Git shows the top-level README changed in a commit after
-  the description file last changed, `project_description.stale` names both commits. It is a
-  prompt to check, never a refusal: many README edits (a quickstart, badges) do not change
-  what the project is.
+  the description file last changed, and the file has no uncommitted revision,
+  `project_description.stale` names both commits. It is a prompt to check, never a refusal:
+  many README edits (a quickstart, badges) do not change what the project is.
 
 The full capture (READMEs, manifests, source file heads) stays in the snapshot and its
 fingerprint; only what retrieval and the reader see changes.

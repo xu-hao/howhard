@@ -149,3 +149,57 @@ def test_context_names_the_commits_when_the_readme_changed_after_the_description
 ])
 def test_derived_description(text, expected):
     assert derived_description(text) == expected
+
+
+def test_top_level_readme_comes_before_nested_ones(tmp_path):
+    # Folders such as .devcontainer/ and Docs/ sort before README.md by path.
+    (tmp_path / "README.md").write_text(README)
+    for folder in (".devcontainer", "Docs"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "README.md").write_text(f"# {folder}\n\nThis folder holds settings that only contributors need to read.\n")
+    assert project_description(capture_project(load_config(directory=tmp_path))) == DERIVED
+
+
+def test_prototype_keeps_the_description_its_run_had(tmp_path):
+    from howhard.prototypes import synthesize_representative
+    header = "".join(f'<a href="https://example.test/{i}"><img src="badge-{i}.svg" alt="badge {i}"></a>\n' for i in range(40))
+    (tmp_path / "README.md").write_text(header + "\nWidget reconciles ledger exports into monthly statements. "
+                                        "It reads CSV and OFX files.\n")
+    snapshot = capture_project(load_config(directory=tmp_path))
+    assert snapshot["text"].index("Widget reconciles") > 2048
+    representative = synthesize_representative("bugfix", {"task_text": "Fix totals", "project_context": snapshot})
+    assert project_description(representative["representative_context"]) == project_description(snapshot) == (
+        "Widget reconciles ledger exports into monthly statements. It reads CSV and OFX files.")
+
+
+def test_an_uncommitted_revision_of_the_description_is_not_stale(tmp_path):
+    (tmp_path / "README.md").write_text(README)
+    (tmp_path / DESCRIPTION_FILE).write_text("Widget reconciles ledger exports into monthly statements.\n")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "describe")
+    (tmp_path / "README.md").write_text(README + "\nWidget now also exports statements as PDF.\n")
+    git(tmp_path, "commit", "-qam", "readme")
+    engine = Engine(directory=tmp_path)
+    (tmp_path / DESCRIPTION_FILE).write_text("Widget reconciles ledger exports into monthly statements and PDFs.\n")
+    assert engine.prepare("bookkeeping", "describe", native_candidates=inventory())["project_description"]["stale"] is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    pytest.param("Widget\n======\n\n.. image:: https://img.shields.io/pypi/v/widget.svg\n    :target: https://pypi.org/project/widget\n"
+                 "    :alt: PyPI version\n\nWidget reconciles ledger exports.\n", "Widget reconciles ledger exports.",
+                 id="restructuredtext-badges"),
+    pytest.param("# widget\n\n<!--\nThis README is generated from a template; do not edit it by hand.\n-->\n\n"
+                 "Widget reconciles ledger exports.\n", "Widget reconciles ledger exports.", id="html-comment"),
+    pytest.param("# widget\n\nWidget reconciles ledger exports into monthly statements. It reads CSV and",
+                 "Widget reconciles ledger exports into monthly statements.", id="text-ends-mid-sentence"),
+    pytest.param('r"""Widget internals for matching ledger transactions."""\n', "", id="raw-docstring"),
+    pytest.param("-- Schema for the ledger tables used by every report\nCREATE TABLE ledger (id int);\n", "", id="sql-head"),
+    pytest.param("# widget\n\n```sh\npip install widget\n```\n\n## License\n\nMIT licensed. See LICENSE for details.\n"
+                 '[project]\nname = "widget"\ndescription = "Reconcile ledger exports into monthly statements"\n',
+                 "Reconcile ledger exports into monthly statements", id="license-section-is-not-a-description"),
+    pytest.param("# 工具\n\n这是一个用于对账的工具。它读取CSV文件并匹配交易。\n", "这是一个用于对账的工具。它读取CSV文件并匹配交易。",
+                 id="text-without-spaces"),
+])
+def test_derived_description_review_cases(text, expected):
+    assert derived_description(text) == expected
