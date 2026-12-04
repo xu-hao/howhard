@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- **A routing call needs a fraction of the memory (#184).** The reranker was tokenizing
+  pairs of the new task's text and each stored run's text at full length, and each text
+  carried up to 16 KiB of README, manifest and source text. The tokenizer builds every
+  overflowing piece of such a pair: on one 111 MB store with a 73-cell inventory a
+  `context --auto-decide` call peaked at 4.4 GB and took 9.4 seconds. It now peaks at 363 MB
+  and takes 4.6 seconds on the same store and inventory. The first call after upgrading
+  embeds every stored run again: 1.0 GB and 20 seconds on that store.
+- **The default reranker scores one pair at a time (#184).** ONNX Runtime keeps the working
+  memory of its largest batch until the process ends; batches of 16 held about 1 GB, and on
+  the reranker's two threads they scored no faster. `[retrieval] batch_size` still sets it.
+- **Retrieval text is the task, its category, the project's characteristics and a project
+  description (#184).** The project's files are no longer part of it, so the characteristics
+  and description now reach the models instead of being cut off after the README. The
+  default reranker also cuts each text of a pair to its 512-token window before pairing.
+  **Retrieval rankings change for existing stores**, and the first routing call after
+  upgrading embeds every stored run again.
+- **Project description (#184).** Write a few factual sentences on what the project is into
+  `.howhard-description` at the repository's top level (at most 1,000 characters; longer is
+  refused). Each decision captures it, so stored runs keep their own wording. Without the
+  file the description is derived from the README's opening prose (passing over badges,
+  comments, and install, usage and license sections), or else from the manifest's
+  `description`, for new and stored runs alike. New snapshots put the top-level README first
+  in their project text and mark where each README and manifest starts, so the description
+  is read from that README alone. The marks change the text, and with it the fingerprint, of
+  every project once after upgrading. The independent reader now gets
+  the description, the project's parameters and its revision in place of a README excerpt.
+  `context` output reports the description's source in `project_description`, and names the
+  commits when the README changed after the description file last did. The howhard skill
+  tells the calling agent to write and revise the file. A snapshot captured with a
+  description file cannot be read by earlier howhard versions.
+
 ## 7.0.0 — 2026-12-03
 
 A major release: the capability filter's answer and the prepared request change.

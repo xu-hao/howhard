@@ -10,7 +10,7 @@ import sqlite3
 import numpy as np
 
 from .accounting import CATEGORIES, total as token_total
-from .context import DECISION_FORMAT, PROJECT_FORMAT, digest
+from .context import DECISION_FORMAT, PROJECT_FORMAT, digest, project_description
 from .llm import SETTINGS
 from .storage import effective_active_seconds, locked
 from .validation import HowHardError
@@ -88,6 +88,10 @@ def synthesize_representative(task_type, context):
             "fingerprint": proj["fingerprint"],
             "truncated": bool(proj.get("truncated") or len(raw_text) > 2048),
         }
+        # The run's own description, written or derived from its full text, not from the excerpt.
+        description = project_description(proj)
+        if description:
+            rep_context["description"] = description
     else:
         rep_context = None
     return {

@@ -1,9 +1,10 @@
 # Task text and changing project context
 
-The LLM receives original task text and bounded project text, together with observable
-project attributes. The independent LLM uses no lexical feature hashing or contextual regression.
-Retrieval represents earlier task/project text, and the coarse threshold reader uses
-its relevance scores; it does not replace the original task text. Historical observations preserve
+The independent LLM receives the original task text, the project's observable attributes and
+a short {ref}`project description <project-description>`, not the project's files. It uses no
+lexical feature hashing or contextual regression. Retrieval represents earlier tasks the same
+way, and the coarse threshold reader uses its relevance scores; it does not replace the
+original task text. Historical observations preserve
 the task and snapshot captured for the actual execution.
 
 ## Capturing project state
@@ -15,7 +16,11 @@ directories use a bounded filesystem scan. Generated state such as `.howhard`, v
 environments, dependency trees and build output is excluded.
 
 The snapshot records parameters, bounded project text, the current Git revision when
-available, a fingerprint and whether the file limit was reached. The fingerprint also
+available, a fingerprint, whether the file limit was reached and, when the project has one,
+its description file. The project text holds the README and manifest files, the top-level
+README first, then the heads of source files. A line of a form feed and the file's path starts
+each README or manifest, and a form feed alone ends them, followed by `…` when a capture limit
+cut the last one; text stored before 7.1.0 has no such marks. The fingerprint also
 tracks file sizes and modification times; revision alone would miss working-tree edits.
 Parameters are observable proxies, such as source suffix diversity for language count
 and file naming for test presence. A bounded working-tree scan is not a semantic model
@@ -27,6 +32,51 @@ are `files`, `source_bytes`, `languages`, `test_files`, `manifests`, `changed_fi
 `has_ci`, `has_lockfile`, `has_typing`, and `coverage`. Counts are nonnegative integers,
 flags are booleans, and coverage is null or a fraction in `[0, 1]`. Missing overrides
 are gathered automatically. No coverage value is guessed from the existence of tests.
+
+(project-description)=
+## The project description
+
+Retrieval and the independent reader are told what the project is in a few sentences, not
+through its files. Write those sentences into `.howhard-description` at the top of the
+repository and commit it with the project:
+
+```text
+howhard chooses the model and reasoning effort for a task an AI agent delegates. It reads
+the task, the project and a writable memory, learns which models clear tasks like it, and
+forecasts outcomes, tokens and time to pick the cheapest accepted result. It is a Python
+library and command line with an SQLite store.
+```
+
+- **Content.** A factual account: what the project is for, its domain, main languages and
+  constraints. No opinion on difficulty or on models. About 600 characters, at most 1,000:
+  a longer file is refused with a message saying to shorten it. An empty file counts as none.
+- **Captured per decision.** The snapshot keeps the file's text as `description`, so a
+  stored run keeps the description it was made with; later edits do not change it.
+- **Fallback.** Without the file, the description is derived from the snapshot's project
+  text. It is the opening prose of the top-level README (`README.md`, then `README.rst`,
+  `README.txt` and `README` before translations such as `README.cn.md`), read to that file's
+  end and no further: titles, badges, images, HTML and its comments, reStructuredText
+  directives with their bodies, code blocks and lines of only links are skipped, list items
+  are kept, and sections about installing, usage, building, testing, contributing or the
+  license are passed over (the document's own title, a first heading of level one or an underlined one, is never treated as such a section). It
+  is cut on a sentence boundary at about 600 characters, and a sentence a capture limit broke
+  off is dropped. Without such prose it is the manifest's `description` (for example in
+  `pyproject.toml` or `package.json`); comments and docstrings at the head of source files are
+  never used. Runs stored before the file existed, or by earlier versions, get their
+  description the same way from their own stored text; nothing stored is rewritten. Text
+  stored before 7.1.0 has no file marks, so its README is read from the start of the text up
+  to the first line of source code. A matched prototype keeps the description of the run it
+  represents.
+- **Keeping it current.** The description is an ordinary repository file: revise it when a
+  change alters the project's purpose, scope or main languages. `context` reports where the
+  request's description came from in `project_description`: `source` is `file`, `derived` or
+  `none`, with the `text` used. When Git shows the top-level README changed in a commit after
+  the description file last changed, and the file has no uncommitted revision,
+  `project_description.stale` names both commits. It is a prompt to check, never a refusal:
+  many README edits (a quickstart, badges) do not change what the project is.
+
+The full capture (READMEs, manifests, source file heads) stays in the snapshot and its
+fingerprint; only what retrieval and the reader see changes.
 
 ## Record the decision-time context
 
