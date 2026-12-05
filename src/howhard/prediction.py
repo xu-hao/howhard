@@ -127,8 +127,9 @@ def routed_runs(engine, excluded, prepared, half_life):
     what had been guessed, on the footing of the ladders.
     """
     from .names import family_agent, host as named_host
-    from .receipt_facts import facts
+    from .receipt_facts import facts, forecast_for, prune_deleted
     from .success import log_amount
+    prune_deleted(engine)
     result = []
     for row in engine.rows:
         decision_id = row.get("decision_id")
@@ -138,9 +139,9 @@ def routed_runs(engine, excluded, prepared, half_life):
         fact = facts(engine, decision_id)
         if fact is None:
             continue
-        stored = fact["forecast"] if fact["scored"] else None
         pair = row["family"], row["resolved_effort"]
-        guessed = stored["guesses"].get(pair) if stored is not None else None
+        stored = forecast_for(engine, decision_id, fact, row["model"], row["effort"], pair)
+        guessed = stored["guess"] if stored is not None else None
         if guessed is None:
             continue
         # The loud rate counts every finished run; the accepted-defect share only accepted results.
@@ -155,7 +156,7 @@ def routed_runs(engine, excluded, prepared, half_life):
                 values[kind] = (log_amount(amount), guessed[kind]["guess"])
         days = max(0., (prepared - datetime.fromisoformat(row["observed_at"])).total_seconds() / 86400.)
         if stored["named"]:
-            run_host, run_agent = stored["host"], stored["agents"].get((row["model"], row["effort"]))
+            run_host, run_agent = stored["host"], stored["agent"]
         else:
             names = getattr(engine, "names", None)
             run_host, run_agent = named_host({}, decision_id, names), family_agent(pair[0], names)

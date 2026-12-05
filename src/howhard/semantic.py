@@ -76,7 +76,8 @@ def memory_snapshot(engine):
 
 def beliefs(engine, snapshot=None):
     """Replay effective outcomes; only pre-recorded forecasts earn predictive support."""
-    from .receipt_facts import facts
+    from .receipt_facts import facts, prune_deleted
+    prune_deleted(engine)
     snapshot = memory_snapshot(engine) if snapshot is None else snapshot
     priors = SETTINGS["belief"]
     entries = {"llm": priors["llm_prior"],

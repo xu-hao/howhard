@@ -254,7 +254,8 @@ def caught_record(engine, host, candidates):
     """
     from . import evidence
     from .names import host as named_host
-    from .receipt_facts import facts
+    from .receipt_facts import facts, prune_deleted
+    prune_deleted(engine)
     prepared = datetime.fromisoformat(candidates["prepared_at"])
     failed = []
     for row in engine.rows:

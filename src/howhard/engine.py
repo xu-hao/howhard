@@ -129,6 +129,9 @@ class Engine:
         if evidence_key != getattr(self, "evidence_key", None):
             self._summaries.clear()
         self.evidence_key = evidence_key
+        from .receipt_facts import reset as reset_receipt_facts
+        reset_receipt_facts(self)
+        self.receipt_formats.clear()
 
     def _inference(self):
         if self.llm is None:

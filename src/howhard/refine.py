@@ -211,26 +211,28 @@ class Record:
 
     def __init__(self, engine):
         from .prediction import scale
-        from .receipt_facts import facts
+        from .receipt_facts import facts, forecast_for, prune_deleted
         from .storage import effective_active_seconds, effective_rows
         from .success import log_amount
         from .names import family_agent, host as named_host
+        prune_deleted(engine)
         config = engine.config
         self.rows_digest = digest(engine.raw_rows)
         # Names an operator imported for runs whose receipt stores none, as they stand now.
         names = getattr(engine, "names", None)
-        forecasts, hosts, scoring = {}, {}, {}
+        loaded_facts, hosts, scoring = {}, {}, {}
 
-        def receipt(decision_id):
-            """What a stored decision gives: its forecasts, its host and forecast cells, and its scoring inputs."""
-            if decision_id not in scoring:
+        def receipt(decision_id, model, effort, pair):
+            """What a stored decision gives: its forecast for this cell, its host and forecast cells, and its scoring inputs."""
+            if decision_id not in loaded_facts:
                 # Taken from the receipt once and kept beside it; see howhard.receipt_facts.
                 fact = facts(engine, decision_id)
                 scored = fact is not None and fact["scored"]
+                loaded_facts[decision_id] = fact
                 scoring[decision_id] = fact["scoring"] if scored else None
-                forecasts[decision_id] = fact["forecast"] if scored else None
                 hosts[decision_id] = (named_host(fact["host"], decision_id, names), fact["cells"]) if scored else None
-            return forecasts[decision_id], hosts[decision_id], scoring[decision_id]
+            stored = forecast_for(engine, decision_id, loaded_facts[decision_id], model, effort, pair)
+            return stored, hosts[decision_id], scoring[decision_id]
 
         # Each run with its amendments, in the order the record holds them.
         chains, roots = {}, {}
@@ -252,10 +254,10 @@ class Record:
             decision_id = first.get("decision_id")
             if not decision_id:
                 continue
-            stored, named, _ = receipt(decision_id)
             original = effective_rows(config, chain[:1])[0]
             pair = original["family"], original["resolved_effort"]
-            guessed = stored["guesses"].get(pair) if stored is not None else None
+            stored, named, _ = receipt(decision_id, original["model"], original["effort"], pair)
+            guessed = stored["guess"] if stored is not None else None
             in_caught = named is not None and pair in named[1]
             if guessed is None and not in_caught:
                 continue
@@ -263,7 +265,7 @@ class Record:
             # A v11 receipt names the run's host and agent; an older one takes the imported names.
             host = named[0]
             if stored is not None and stored["named"]:
-                agent = stored["agents"].get((original["model"], original["effort"]))
+                agent = stored["agent"]
             else:
                 agent = family_agent(pair[0], names)
             path_ = (host, agent, pair[0], pair[1])
@@ -319,9 +321,9 @@ class Record:
             decision_id = row.get("decision_id")
             if row["outcome"] not in OUTCOMES or not decision_id:
                 continue
-            stored, _, info = receipt(decision_id)
             pair = row["family"], row["resolved_effort"]
-            if info is None or pair not in stored["guesses"]:
+            stored, _, info = receipt(decision_id, row["model"], row["effort"], pair)
+            if info is None or stored is None or stored["guess"] is None:
                 continue
             found.append((_micros(row["observed_at"]), position, row, stored, info))
         found.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -333,7 +335,7 @@ class Record:
         from .storage import effective_active_seconds
         from .success import log_amount
         pair = row["family"], row["resolved_effort"]
-        agent = stored["agents"].get((row["model"], row["effort"]))
+        agent = stored["agent"]
         path_ = (stored["host"], agent, *pair)
         cell = (*pair, agent)
         from .evidence import relation
@@ -345,7 +347,7 @@ class Record:
             # Runs of one decision and cell share everything that was predicted for them.
             "group": (row["decision_id"], pair, agent),
             "observed": observed, "t": info["prepared_at"], "outcome": row["outcome"], "ticket": row["ticket"],
-            "pair": pair, "epsilon": info["epsilon"], "guesses": stored["guesses"][pair],
+            "pair": pair, "epsilon": info["epsilon"], "guesses": stored["guess"],
             "codes": [self.codes[d].get(path_[:d], -1) for d in range(5)],
             "host": self.host_codes.get((stored["host"],), -1),
             "excluded": np.asarray(sorted(self.root_index[c["id"]] for c in candidates if c["id"] in self.root_index),
@@ -736,7 +738,8 @@ def _possible(engine, below=None):
     routed = [row["decision_id"] for row in engine.rows if row["outcome"] in OUTCOMES and row.get("decision_id")]
     if below is not None and len(routed) < below:
         return len(routed)
-    from .receipt_facts import facts
+    from .receipt_facts import facts, prune_deleted
+    prune_deleted(engine)
     formats = engine.receipt_formats
     for decision_id in dict.fromkeys(routed):
         if decision_id not in formats:
