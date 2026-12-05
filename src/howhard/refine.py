@@ -746,7 +746,7 @@ def _possible(engine, below=None):
             # the checks refuse is read raw, as before: this count never fails.
             try:
                 fact = facts(engine, decision_id)
-            except HowHardError:
+            except (HowHardError, KeyError, TypeError, ValueError, AttributeError):
                 fact = None
             formats[decision_id] = fact["format"] if fact is not None else receipt_format(engine.config, decision_id)
     return sum(formats[decision_id] == DECISION_FORMAT for decision_id in routed)

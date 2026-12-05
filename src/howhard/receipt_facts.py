@@ -20,6 +20,7 @@ a later call that reads them see the same values.
 """
 
 import json
+import math
 import sqlite3
 
 from .context import (
@@ -92,12 +93,12 @@ def prune_deleted(engine):
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and type(value) is not bool
+    return isinstance(value, (int, float)) and type(value) is not bool and math.isfinite(value)
 
 
 def _encode(value):
     # Insertion order is kept: some readers sum over these values in order.
-    return json.dumps(value, separators=(",", ":"), allow_nan=True)
+    return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 
 def _pack_guess(guess):
@@ -196,6 +197,29 @@ def _extract(receipt):
     }
 
 
+def _validate_scoring(scoring, *, is_v11):
+    if not is_v11:
+        if scoring is not None:
+            raise ValueError("legacy receipt_facts must not carry scoring")
+        return
+    if not isinstance(scoring, dict) or set(scoring) != {"prepared_at", "candidates", "epsilon"}:
+        raise ValueError("malformed receipt_facts scoring")
+    if type(scoring["prepared_at"]) is not int or not _is_number(scoring["epsilon"]) or not isinstance(scoring["candidates"], list):
+        raise ValueError("malformed receipt_facts scoring fields")
+    for item in scoring["candidates"]:
+        if not isinstance(item, dict):
+            raise ValueError("malformed receipt_facts scoring candidate")
+        if not (isinstance(item.get("id"), str) and isinstance(item.get("family"), str)
+                and isinstance(item.get("effort"), str)
+                and (item.get("agent") is None or isinstance(item.get("agent"), str))
+                and item.get("outcome") in ("clean", "loud", "silent")
+                and (item.get("active_seconds") is None or _is_number(item.get("active_seconds")))
+                and (item.get("ticket") is None or isinstance(item.get("ticket"), str))
+                and _is_number(item.get("run_weight")) and _is_number(item.get("similarity"))
+                and _is_number(item.get("days"))):
+            raise ValueError("malformed receipt_facts scoring candidate fields")
+
+
 def _decode(text):
     value = json.loads(text)
     if not isinstance(value, dict) or type(value.get("scored")) is not bool or "format" not in value:
@@ -206,6 +230,7 @@ def _decode(text):
         return value
     if value["format"] not in SCORED_FORMATS:
         raise ValueError("malformed scored receipt_facts format")
+    is_v11 = value["format"] == DECISION_FORMAT
     check = value["check"]
     forecast = value["forecast"]
     beliefs = value["beliefs"]
@@ -213,9 +238,7 @@ def _decode(text):
     if not (isinstance(check, dict) and isinstance(forecast, dict) and isinstance(beliefs, dict)
             and isinstance(value["host"], dict) and isinstance(value["cells"], list)):
         raise ValueError("malformed receipt_facts row")
-    if scoring is not None and not (isinstance(scoring, dict) and "prepared_at" in scoring
-                                    and "epsilon" in scoring and "candidates" in scoring):
-        raise ValueError("malformed receipt_facts scoring")
+    _validate_scoring(scoring, is_v11=is_v11)
     chosen_meta = check["chosen"]
     if not (isinstance(chosen_meta, dict)
             and all(isinstance(chosen_meta.get(k), str) for k in ("model", "family", "effort"))
@@ -228,10 +251,13 @@ def _decode(text):
         if not (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str)):
             raise ValueError("malformed receipt_facts cells")
         cells.append((pair[0], pair[1]))
-    if not (type(forecast.get("named")) is bool and "host" in forecast
-            and (forecast["host"] is None or isinstance(forecast["host"], str))
+    if not (type(forecast.get("named")) is bool and forecast["named"] is is_v11 and "host" in forecast
+            and (forecast["host"] is None or (is_v11 and isinstance(forecast["host"], str)))
             and isinstance(forecast.get("agents"), list) and isinstance(forecast.get("guesses"), list)):
         raise ValueError("malformed receipt_facts forecast")
+    expected_host = {"format": DECISION_FORMAT, "host": forecast["host"]} if is_v11 else {"format": value["format"]}
+    if value["host"] != expected_host:
+        raise ValueError("malformed receipt_facts host")
     agents = {}
     for entry in forecast["agents"]:
         if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
@@ -244,10 +270,14 @@ def _decode(text):
             raise ValueError("malformed receipt_facts guesses")
         guesses[entry[0], entry[1]] = _unpack_guess(entry[2])
     if not (isinstance(beliefs.get("task_type"), str) and isinstance(beliefs.get("cell"), list)
-            and len(beliefs["cell"]) == 2 and all(isinstance(x, str) for x in beliefs["cell"])
+            and beliefs["cell"] == [chosen_meta["family"], chosen_meta["effort"]]
             and isinstance(beliefs.get("panels"), dict) and isinstance(beliefs.get("exposed"), dict)
             and isinstance(beliefs.get("capability"), dict)):
         raise ValueError("malformed receipt_facts beliefs")
+    if "llm" not in beliefs["panels"] or beliefs["panels"]["llm"] is None:
+        raise ValueError("malformed receipt_facts llm panel")
+    if set(beliefs["exposed"]) != set(beliefs["panels"]):
+        raise ValueError("malformed receipt_facts exposed keys")
     for panel_row in beliefs["panels"].values():
         if panel_row is not None and not (isinstance(panel_row, dict)
                                           and all(k in panel_row and _is_number(panel_row[k]) for k in BELIEF_PANEL_FIELDS)):
@@ -255,9 +285,15 @@ def _decode(text):
     for exposed in beliefs["exposed"].values():
         if type(exposed) is not bool:
             raise ValueError("malformed receipt_facts exposed")
-    for world_probs in beliefs["capability"].values():
-        if not isinstance(world_probs, dict) or not all(isinstance(k, str) and _is_number(v) for k, v in world_probs.items()):
-            raise ValueError("malformed receipt_facts capability")
+    if beliefs["capability"]:
+        from .capability import cell_key
+        chosen_key = cell_key(chosen_meta)
+        if "filter:llm" not in beliefs["capability"]:
+            raise ValueError("malformed receipt_facts capability missing filter:llm")
+        for world_probs in beliefs["capability"].values():
+            if (not isinstance(world_probs, dict) or chosen_key not in world_probs
+                    or not all(isinstance(k, str) and _is_number(v) for k, v in world_probs.items())):
+                raise ValueError("malformed receipt_facts capability")
     value["cells"] = frozenset(cells)
     value["forecast"] = {"named": forecast["named"], "host": forecast["host"], "agents": agents, "guesses": guesses}
     beliefs["cell"] = tuple(beliefs["cell"])

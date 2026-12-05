@@ -89,7 +89,7 @@ def readings(engine):
             "record": _record_snapshot(record)}
 
 
-def direct_readings(engine):
+def direct_readings(engine, *, include_beliefs=True):
     """Independent reference readings computed directly from decisions.load without receipt_facts."""
     from howhard import evidence
     from howhard.names import family_agent, host as named_host
@@ -103,67 +103,73 @@ def direct_readings(engine):
         return decisions.load(engine.config, decision_id, for_scoring=True)
 
     # 1. Direct semantic.beliefs
-    snapshot = semantic.memory_snapshot(engine)
-    priors = SETTINGS["belief"]
-    entries = {"llm": priors["llm_prior"],
-               **{semantic.memory_key(m): priors["memory_prior"] for m in snapshot["memories"]},
-               "filter:llm": priors["llm_prior"],
-               **{"filter:" + semantic.memory_key(m): priors["memory_prior"] for m in snapshot["memories"]}}
-    ev = {key: [] for key in entries}
-    unscored = 0
-    latest, roots = {}, {}
-    for index, raw in enumerate(engine.raw_rows):
-        roots[raw["id"]] = roots[raw["amends"]] if raw["amends"] else raw["id"]
-        latest[roots[raw["id"]]] = index
-    for row in sorted(engine.rows, key=lambda r: latest.get(r["id"], -1)):
-        if row["outcome"] == "interrupted":
-            continue
-        did = row.get("decision_id")
-        if not did:
-            continue
-        receipt = load_direct(did)
-        if receipt is None:
-            unscored += 1
-            continue
-        state = receipt["semantic"]
-        cell = row["family"], row["resolved_effort"]
-        baseline = semantic.panel_lookup(state["worlds"]["llm"])[cell][row["outcome"]]
-        floor = priors["probability_floor"]
-        for key, panel in state["worlds"].items():
-            if key in entries:
-                if key.startswith("memory:") and list(cell) not in state["exposures"].get(key, []):
+    direct_beliefs = None
+    if include_beliefs:
+        snapshot = semantic.memory_snapshot(engine)
+        priors = SETTINGS["belief"]
+        entries = {"llm": priors["llm_prior"],
+                   **{semantic.memory_key(m): priors["memory_prior"] for m in snapshot["memories"]},
+                   "filter:llm": priors["llm_prior"],
+                   **{"filter:" + semantic.memory_key(m): priors["memory_prior"] for m in snapshot["memories"]}}
+        ev = {key: [] for key in entries}
+        unscored = 0
+        latest, roots = {}, {}
+        for index, raw in enumerate(engine.raw_rows):
+            roots[raw["id"]] = roots[raw["amends"]] if raw["amends"] else raw["id"]
+            latest[roots[raw["id"]]] = index
+        for row in sorted(engine.rows, key=lambda r: latest.get(r["id"], -1)):
+            if row["outcome"] == "interrupted":
+                continue
+            did = row.get("decision_id")
+            if not did:
+                continue
+            receipt = load_direct(did)
+            if receipt is None:
+                unscored += 1
+                continue
+            state = receipt["semantic"]
+            if (receipt["task_type"], receipt["chosen"]["family"], receipt["chosen"]["effort"]) != (
+                row["task_type"], row["family"], row["resolved_effort"]
+            ):
+                raise HowHardError(f"semantic evidence: receipt mismatch for {row['id']}")
+            cell = row["family"], row["resolved_effort"]
+            baseline = semantic.panel_lookup(state["worlds"]["llm"])[cell][row["outcome"]]
+            floor = priors["probability_floor"]
+            for key, panel in state["worlds"].items():
+                if key in entries:
+                    if key.startswith("memory:") and list(cell) not in state["exposures"].get(key, []):
+                        continue
+                    p = semantic.panel_lookup(panel)[cell][row["outcome"]]
+                    score = math.log(max(floor, p)) - math.log(max(floor, baseline))
+                    reference = semantic.panel_lookup(state["worlds"]["llm"])[cell]
+                    candidate = semantic.panel_lookup(panel)[cell]
+                    for field, measurement in (("tokens", row["tokens"]), ("seconds", effective_active_seconds(row))):
+                        if measurement is not None:
+                            observed = math.log(max(1, measurement))
+                            residual = observed - math.log(max(1, candidate[field]))
+                            base_residual = observed - math.log(max(1, reference[field]))
+                            score += priors["resource_weight"] * (base_residual ** 2 - residual ** 2) / (2 * priors["resource_noise_sd"] ** 2)
+                    ev[key].append(row["weight"] * score)
+            actual = capability.cell_key(row)
+            for key, probs in receipt["capability"]["worlds"].items():
+                if key not in entries:
                     continue
-                p = semantic.panel_lookup(panel)[cell][row["outcome"]]
-                score = math.log(max(floor, p)) - math.log(max(floor, baseline))
-                reference = semantic.panel_lookup(state["worlds"]["llm"])[cell]
-                candidate = semantic.panel_lookup(panel)[cell]
-                for field, measurement in (("tokens", row["tokens"]), ("seconds", effective_active_seconds(row))):
-                    if measurement is not None:
-                        observed = math.log(max(1, measurement))
-                        residual = observed - math.log(max(1, candidate[field]))
-                        base_residual = observed - math.log(max(1, reference[field]))
-                        score += priors["resource_weight"] * (base_residual ** 2 - residual ** 2) / (2 * priors["resource_noise_sd"] ** 2)
-                ev[key].append(row["weight"] * score)
-        actual = capability.cell_key(row)
-        for key, probs in receipt["capability"]["worlds"].items():
-            if key not in entries:
-                continue
-            p = probs[actual]
-            if key != "filter:llm" and p == receipt["capability"]["worlds"]["filter:llm"][actual]:
-                continue
-            ref_clean = semantic.panel_lookup(state["worlds"]["llm"])[cell]["clean"]
-            p, ref_clean = (p, ref_clean) if row["outcome"] == "clean" else (1 - p, 1 - ref_clean)
-            ev[key].append(row["weight"] * (math.log(max(floor, p)) - math.log(max(floor, ref_clean))))
-    scores = {key: math.log(prior) + priors["temperature"] * math.fsum(v * priors["recency"] ** age for age, v in enumerate(reversed(ev[key])))
-              for key, prior in entries.items()}
-    peak = max(scores.values())
-    mass = {key: math.exp(s - peak) for key, s in scores.items()}
-    total_mass = math.fsum(mass.values())
-    direct_beliefs = {
-        "revision": snapshot["revision"], "kind": "tempered-predictive-evidence", "unscored_runs": unscored,
-        "experts": [{"key": key, "weight": mass[key] / total_mass, "log_score": scores[key], "evidence_count": len(ev[key])}
-                    for key in sorted(entries)],
-    }
+                p = probs[actual]
+                if key != "filter:llm" and p == receipt["capability"]["worlds"]["filter:llm"][actual]:
+                    continue
+                ref_clean = semantic.panel_lookup(state["worlds"]["llm"])[cell]["clean"]
+                p, ref_clean = (p, ref_clean) if row["outcome"] == "clean" else (1 - p, 1 - ref_clean)
+                ev[key].append(row["weight"] * (math.log(max(floor, p)) - math.log(max(floor, ref_clean))))
+        scores = {key: math.log(prior) + priors["temperature"] * math.fsum(v * priors["recency"] ** age for age, v in enumerate(reversed(ev[key])))
+                  for key, prior in entries.items()}
+        peak = max(scores.values())
+        mass = {key: math.exp(s - peak) for key, s in scores.items()}
+        total_mass = math.fsum(mass.values())
+        direct_beliefs = {
+            "revision": snapshot["revision"], "kind": "tempered-predictive-evidence", "unscored_runs": unscored,
+            "experts": [{"key": key, "weight": mass[key] / total_mass, "log_score": scores[key], "evidence_count": len(ev[key])}
+                        for key in sorted(entries)],
+        }
 
     # 2. Direct capability.caught_record
     failed = []
@@ -258,7 +264,12 @@ def direct_readings(engine):
         pair = row["family"], row["resolved_effort"]
         info = refine._scoring_info(receipt)
         if info is not None:
-            record_run_guesses[did, pair] = (prediction.stored_forecast(receipt)["guesses"][pair], info["epsilon"])
+            stored_direct = prediction.stored_forecast(receipt)
+            record_run_guesses[did, pair] = (
+                stored_direct["guesses"][pair],
+                info["epsilon"],
+                stored_direct["agents"].get((row["model"], row["effort"])),
+            )
 
     return {
         "beliefs": direct_beliefs,
@@ -286,7 +297,8 @@ def test_a_second_engine_reads_no_receipt_and_gets_the_same_readings(tmp_path, m
     assert taken["possible"] == direct["possible"]
     assert list(zip(taken["record"]["table"]["g_loud"], taken["record"]["table"]["g_silent"],
                     taken["record"]["table"]["g_sec"])) == direct["record_table_guesses"]
-    assert {(r["group"][0], r["pair"]): (r["guesses"], r["epsilon"]) for r in taken["record"]["runs"]} == direct["record_run_guesses"]
+    assert {(r["group"][0], r["pair"]): (r["guesses"], r["epsilon"], r["group"][2])
+            for r in taken["record"]["runs"]} == direct["record_run_guesses"]
     assert set(r["host"] for r in taken["routed"]) == {"alpha", "beta", None}
     assert taken["caught"]["F_host"] > 0 and taken["caught"]["F_all"] > taken["caught"]["F_host"]
     # The request commit keeps the facts the call took. (Scoring the request's own similar
@@ -348,7 +360,7 @@ def test_extract_is_minimal_and_covers_non_chosen_forecasted_cells_without_reloa
     # Engine.observe(..., decision_id=id) allows recording another forecasted cell against that receipt.
     engine.observe("task", other["model"], other["effort"], "silent", decision_id=ids[0],
                    task_text="Other forecasted cell", id="non-chosen-run")
-    direct = direct_readings(Engine(directory=tmp_path))
+    direct = direct_readings(Engine(directory=tmp_path), include_beliefs=False)
 
     # Inspect the stored JSON extract: capability keeps only the chosen cell, panels keep only belief fields.
     db = sqlite3.connect(first.config.state_root / payload_store.NAME)
@@ -371,9 +383,14 @@ def test_extract_is_minimal_and_covers_non_chosen_forecasted_cells_without_reloa
     warm_routed = prediction.routed_runs(warm_engine, set(), datetime.fromisoformat(PREPARED), 14.)
     warm_caught = capability.caught_record(warm_engine, "alpha", {"prepared_at": PREPARED, "half_life_days": 14})
     warm_record = refine.Record(warm_engine)
+    snap = _record_snapshot(warm_record)
     assert warm_routed == direct["routed"]
     assert warm_caught == direct["caught"]
     assert warm_record.total == len(direct["record_run_guesses"])
+    assert list(zip(snap["table"]["g_loud"], snap["table"]["g_silent"],
+                    snap["table"]["g_sec"])) == direct["record_table_guesses"]
+    assert {(r["group"][0], r["pair"]): (r["guesses"], r["epsilon"], r["group"][2])
+            for r in snap["runs"]} == direct["record_run_guesses"]
     assert asked == [] and loaded == []
 
 
@@ -456,21 +473,32 @@ def test_malformed_cache_row_is_ignored_and_reextracted_without_breaking_valid_r
         valid_row = json.loads(db.execute("SELECT facts FROM receipt_facts WHERE decision_id=?", (ids[0],)).fetchone()[0])
     finally:
         db.close()
-    empty_guess_row = json.loads(json.dumps(valid_row))
-    if "guesses" in empty_guess_row["forecast"]:
-        empty_guess_row["forecast"]["guesses"][0][2] = {}
-    else:
-        empty_guess_row["forecast"]["guess"] = {}
-    false_scored_v11 = json.dumps({"format": DECISION_FORMAT, "scored": False})
+    def mutate(fn):
+        copy_ = json.loads(json.dumps(valid_row))
+        fn(copy_)
+        return json.dumps(copy_, allow_nan=True)
 
-    for bad_payload in (
+    bad_payloads = [
         "{broken json",
         "{}",
         "null",
         '{"scored": true}',
-        false_scored_v11,
-        json.dumps(empty_guess_row),
-    ):
+        json.dumps({"format": DECISION_FORMAT, "scored": False}),
+        mutate(lambda r: r["forecast"]["guesses"][0].__setitem__(2, {})),
+        mutate(lambda r: r.__setitem__("scoring", None)),
+        mutate(lambda r: r.__setitem__("scoring", {"prepared_at": None, "epsilon": "bad", "candidates": [{}]})),
+        mutate(lambda r: r.__setitem__("host", {})),
+        mutate(lambda r: r.__setitem__("host", {"format": DECISION_FORMAT, "host": []})),
+        mutate(lambda r: r["forecast"].__setitem__("named", False)),
+        mutate(lambda r: r["beliefs"].__setitem__("panels", {})),
+        mutate(lambda r: r["beliefs"]["panels"].__setitem__("llm", None)),
+        mutate(lambda r: r["beliefs"].__setitem__("exposed", {})),
+        mutate(lambda r: r["beliefs"].__setitem__("capability", {"filter:llm": {}})),
+        mutate(lambda r: r["beliefs"]["panels"]["llm"].__setitem__("clean", float("nan"))),
+        mutate(lambda r: r["forecast"]["guesses"][0][2]["loud"].__setitem__(0, float("-inf"))),
+    ]
+
+    for bad_payload in bad_payloads:
         db = sqlite3.connect(first.config.state_root / payload_store.NAME)
         try:
             with db:
@@ -566,9 +594,33 @@ def test_possible_handles_malformed_format_and_v10_null_selection_without_crashi
     with pytest.raises(HowHardError, match="decision.selection"):
         decisions.load(engine.config, v10_bad_id, for_scoring=True)
 
+    # 3. v10 receipt with selection.exploration: None (nested validator AttributeError must not escape _possible).
+    v10_bad_exp = json.loads(json.dumps(v10_bad))
+    v10_bad_exp["selection"] = {**v11["selection"], "exploration": None}
+    v10_bad_exp_id = digest(v10_bad_exp)
+    payload_store.put(engine.config, "decisions", v10_bad_exp_id, canonical(v10_bad_exp) + b"\n")
+
+    # 4. v11 receipt with malformed semantic.sampling.cells: [None] (hits semantic.py:1004 TypeError)
+    # and capability.memory_filters: [{"id": []}] (hits capability.py:882 TypeError).
+    v11_bad_samp = json.loads(json.dumps(v11))
+    v11_bad_samp["semantic"]["sampling"]["cells"] = [None]
+    v11_bad_samp_id = digest(v11_bad_samp)
+    payload_store.put(engine.config, "decisions", v11_bad_samp_id, canonical(v11_bad_samp) + b"\n")
+    with pytest.raises(TypeError):
+        decisions.load(engine.config, v11_bad_samp_id, for_scoring=True)
+
+    v11_bad_mem = json.loads(json.dumps(v11))
+    v11_bad_mem["capability"]["memory_filters"] = [{"id": []}]
+    v11_bad_mem_id = digest(v11_bad_mem)
+    payload_store.put(engine.config, "decisions", v11_bad_mem_id, canonical(v11_bad_mem) + b"\n")
+
     engine.rows.append({**engine.rows[0], "id": "obs-bad-format", "decision_id": bad_fmt_id})
     engine.rows.append({**engine.rows[0], "id": "obs-v10-null-selection", "decision_id": v10_bad_id})
-    assert refine._possible(engine) == len(ids)
+    engine.rows.append({**engine.rows[0], "id": "obs-v10-null-exploration", "decision_id": v10_bad_exp_id})
+    engine.rows.append({**engine.rows[0], "id": "obs-v11-bad-sampling", "decision_id": v11_bad_samp_id})
+    engine.rows.append({**engine.rows[0], "id": "obs-v11-bad-memfilter", "decision_id": v11_bad_mem_id})
+    # The two malformed v11 receipts still carry format==howhard-decision-v11 in raw JSON (just like origin/main).
+    assert refine._possible(engine) == len(ids) + 2
 
 
 def test_legacy_unscored_receipt_is_read_once_on_cold_miss(tmp_path, monkeypatch):
