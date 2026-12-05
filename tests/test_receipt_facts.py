@@ -487,6 +487,11 @@ def test_malformed_cache_row_is_ignored_and_reextracted_without_breaking_valid_r
         mutate(lambda r: r["forecast"]["guesses"][0].__setitem__(2, {})),
         mutate(lambda r: r.__setitem__("scoring", None)),
         mutate(lambda r: r.__setitem__("scoring", {"prepared_at": None, "epsilon": "bad", "candidates": [{}]})),
+        mutate(lambda r: r["scoring"].__setitem__("candidates", [{
+            "id": "x", "family": "f", "effort": "high", "outcome": "clean",
+            "run_weight": 1.0, "similarity": 0.5, "days": 1.0,
+        }])),  # Valid prepared_at/epsilon, but candidate is missing agent/ticket/active_seconds.
+        mutate(lambda r: r["scoring"].__setitem__("epsilon", 10 ** 400)),  # Huge int overflows math.isfinite.
         mutate(lambda r: r.__setitem__("host", {})),
         mutate(lambda r: r.__setitem__("host", {"format": DECISION_FORMAT, "host": []})),
         mutate(lambda r: r["forecast"].__setitem__("named", False)),

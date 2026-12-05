@@ -92,8 +92,19 @@ def prune_deleted(engine):
                 formats.pop(decision_id, None)
 
 
+SCORING_CANDIDATE_KEYS = frozenset((
+    "id", "family", "effort", "agent", "outcome",
+    "active_seconds", "ticket", "run_weight", "similarity", "days",
+))
+
+
 def _is_number(value):
-    return isinstance(value, (int, float)) and type(value) is not bool and math.isfinite(value)
+    if not isinstance(value, (int, float)) or type(value) is bool:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _encode(value):
@@ -207,16 +218,16 @@ def _validate_scoring(scoring, *, is_v11):
     if type(scoring["prepared_at"]) is not int or not _is_number(scoring["epsilon"]) or not isinstance(scoring["candidates"], list):
         raise ValueError("malformed receipt_facts scoring fields")
     for item in scoring["candidates"]:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or set(item) != SCORING_CANDIDATE_KEYS:
             raise ValueError("malformed receipt_facts scoring candidate")
-        if not (isinstance(item.get("id"), str) and isinstance(item.get("family"), str)
-                and isinstance(item.get("effort"), str)
-                and (item.get("agent") is None or isinstance(item.get("agent"), str))
-                and item.get("outcome") in ("clean", "loud", "silent")
-                and (item.get("active_seconds") is None or _is_number(item.get("active_seconds")))
-                and (item.get("ticket") is None or isinstance(item.get("ticket"), str))
-                and _is_number(item.get("run_weight")) and _is_number(item.get("similarity"))
-                and _is_number(item.get("days"))):
+        if not (isinstance(item["id"], str) and isinstance(item["family"], str)
+                and isinstance(item["effort"], str)
+                and (item["agent"] is None or isinstance(item["agent"], str))
+                and item["outcome"] in ("clean", "loud", "silent")
+                and (item["active_seconds"] is None or _is_number(item["active_seconds"]))
+                and (item["ticket"] is None or isinstance(item["ticket"], str))
+                and _is_number(item["run_weight"]) and _is_number(item["similarity"])
+                and _is_number(item["days"])):
             raise ValueError("malformed receipt_facts scoring candidate fields")
 
 
@@ -335,7 +346,7 @@ def _read(engine):
                     continue
                 try:
                     state_["known"][decision_id] = _decode(text)
-                except (ValueError, KeyError, TypeError):
+                except (ValueError, KeyError, TypeError, OverflowError):
                     continue
             state_["read"] = True
         if state_["pending_dirty"]:
@@ -349,7 +360,7 @@ def _read(engine):
                     elif decision_id not in state_["known"]:
                         try:
                             state_["known"][decision_id] = _decode(state_["pending"][decision_id])
-                        except (ValueError, KeyError, TypeError):
+                        except (ValueError, KeyError, TypeError, OverflowError):
                             state_["pending"].pop(decision_id, None)
     finally:
         db.close()
