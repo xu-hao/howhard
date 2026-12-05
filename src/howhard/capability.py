@@ -253,27 +253,21 @@ def caught_record(engine, host, candidates):
     request's prepare time.
     """
     from . import evidence
-    from .decisions import exists, load
     from .names import host as named_host
+    from .receipt_facts import facts, prune_deleted
+    prune_deleted(engine)
     prepared = datetime.fromisoformat(candidates["prepared_at"])
-    # A receipt is immutable under its ID, so its host and forecast cells are read once per engine.
-    known = engine.receipt_hosts
     failed = []
     for row in engine.rows:
         decision_id = row.get("decision_id")
         if row["outcome"] not in ("loud", "silent") or not decision_id:
             continue
-        if decision_id not in known:
-            if not exists(engine.config, decision_id):
-                continue
-            receipt = load(engine.config, decision_id, for_scoring=True)
-            known[decision_id] = None if receipt is None else (
-                {k: receipt[k] for k in ("format", "host") if k in receipt},
-                frozenset((c["family"], c["effort"]) for c in receipt["semantic"]["worlds"]["llm"]))
-        if known[decision_id] is None or (row["family"], row["resolved_effort"]) not in known[decision_id][1]:
+        # The receipt's host and forecast cells, taken from it once and kept beside it.
+        fact = facts(engine, decision_id)
+        if fact is None or not fact["scored"] or (row["family"], row["resolved_effort"]) not in fact["cells"]:
             continue
         days = max(0.0, (prepared - datetime.fromisoformat(row["observed_at"])).total_seconds() / 86400.0)
-        failed.append((row, named_host(known[decision_id][0], decision_id, getattr(engine, "names", None)),
+        failed.append((row, named_host(fact["host"], decision_id, getattr(engine, "names", None)),
                        evidence.age_factor(days, candidates["half_life_days"])))
     shares = evidence.ticket_shares([(row["ticket"], age) for row, _, age in failed])
     counted = [(row["outcome"] == "loud", name, age * share) for (row, name, age), share in zip(failed, shares)]

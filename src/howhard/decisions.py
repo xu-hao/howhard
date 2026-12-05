@@ -130,11 +130,12 @@ def load(config, source, *, for_scoring=False):
             raise HowHardError(f"decision: cannot read valid receipt {source}") from exc
         if is_id and digest(value) != source:
             raise HowHardError("decision: receipt content does not match its ID")
-    if for_scoring and isinstance(value, dict) and value.get("format") in {
+    fmt = value.get("format") if isinstance(value, dict) else None
+    if for_scoring and isinstance(fmt, str) and fmt in {
         "howhard-decision-v1", "howhard-decision-v2", "howhard-decision-v3", "howhard-decision-v4", "howhard-decision-v5", "howhard-decision-v6"
     }:
         return None  # Preserve old evidence without replaying a removed predictor.
-    if not isinstance(value, dict) or value.get("format") not in (DECISION_FORMAT, LEGACY_DECISION_V10, LEGACY_DECISION_V9, LEGACY_DECISION_V8, LEGACY_DECISION_V7):
+    if not isinstance(fmt, str) or fmt not in (DECISION_FORMAT, LEGACY_DECISION_V10, LEGACY_DECISION_V9, LEGACY_DECISION_V8, LEGACY_DECISION_V7):
         raise HowHardError("decision.format: unsupported version; prepare a new capability-filtered decision")
     # The host's name and the agent labels start with v11; older receipts read as unnamed.
     named = value["format"] == DECISION_FORMAT
@@ -164,6 +165,8 @@ def load(config, source, *, for_scoring=False):
     inventory = validate(value["native_candidates"], labels=named)
     def priced(c):
         return all(v is not None for v in c["rate_card"]["rates"].values()) if "rate_card" in c else c.get("usd_per_mtok") is not None
+    if not isinstance(value["selection"], dict):
+        raise HowHardError("decision.selection: expected an object")
     from .semantic import validate_receipt as validate_semantic
     validate_semantic(value["semantic"], decision_format=value["format"], selection=value["selection"],
                       host=host(value), inventory=inventory)

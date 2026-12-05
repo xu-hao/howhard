@@ -126,21 +126,20 @@ def routed_runs(engine, excluded, prepared, half_life):
     instead. Each run carries, per kind of value it enters, ``(y, g)``: what happened and
     what had been guessed, on the footing of the ladders.
     """
-    from .decisions import exists, load
     from .names import family_agent, host as named_host
+    from .receipt_facts import facts, prune_deleted
     from .success import log_amount
-    # A receipt is immutable under its ID, so what it guessed is read once per engine.
-    known, result = engine.receipt_forecasts, []
+    prune_deleted(engine)
+    result = []
     for row in engine.rows:
         decision_id = row.get("decision_id")
         if row["outcome"] not in OUTCOMES or not decision_id or row["id"] in excluded:
             continue
-        if decision_id not in known:
-            if not exists(engine.config, decision_id):
-                continue
-            receipt = load(engine.config, decision_id, for_scoring=True)
-            known[decision_id] = None if receipt is None else stored_forecast(receipt)
-        stored = known[decision_id]
+        # What the decision guessed, taken from its receipt once and kept beside it.
+        fact = facts(engine, decision_id)
+        if fact is None:
+            continue
+        stored = fact["forecast"] if fact["scored"] else None
         pair = row["family"], row["resolved_effort"]
         guessed = stored["guesses"].get(pair) if stored is not None else None
         if guessed is None:
