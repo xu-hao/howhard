@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 7.1.1 — 2026-12-05
+
+A patch release: routing and refinement cache compact per-receipt facts in
+`payloads.sqlite3` instead of re-parsing every stored receipt on every call. Fully
+compatible with 7.1.0 stores and receipts.
 
 - **A routing call no longer parses every stored receipt (#183).** Routing and refinement
   read a small extract of every finished run's decision receipt, but loaded the whole
