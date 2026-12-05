@@ -2,13 +2,18 @@
 
 from datetime import datetime
 import json
+import math
 import sqlite3
 
 import numpy as np
 import pytest
 
 from howhard import Engine, capability, decisions, payload_store, prediction, receipt_facts, refine, semantic
-from howhard.context import canonical, digest
+from howhard.context import DECISION_FORMAT, LEGACY_DECISION_V10, canonical, digest
+from howhard.llm import SETTINGS
+from howhard.accounting import usage_by_kind
+from howhard.storage import effective_active_seconds, effective_rows
+from howhard.success import log_amount
 from howhard.validation import HowHardError
 from test_band_edges import decided, fail, filtered
 from test_capability_filter import inventory
@@ -84,42 +89,206 @@ def readings(engine):
             "record": _record_snapshot(record)}
 
 
-def direct_reference(engine):
+def direct_readings(engine):
     """Independent reference readings computed directly from decisions.load without receipt_facts."""
+    from howhard import evidence
+    from howhard.names import family_agent, host as named_host
+
     prepared = datetime.fromisoformat(PREPARED)
-    loaded = {r["decision_id"]: decisions.load(engine.config, r["decision_id"], for_scoring=True)
-              for r in engine.rows if r.get("decision_id")}
-    # Direct routed_runs host and guess check for every finished routed run.
-    routed_hosts = []
+    names = getattr(engine, "names", None)
+
+    def load_direct(decision_id):
+        if not decisions.exists(engine.config, decision_id):
+            return None
+        return decisions.load(engine.config, decision_id, for_scoring=True)
+
+    # 1. Direct semantic.beliefs
+    snapshot = semantic.memory_snapshot(engine)
+    priors = SETTINGS["belief"]
+    entries = {"llm": priors["llm_prior"],
+               **{semantic.memory_key(m): priors["memory_prior"] for m in snapshot["memories"]},
+               "filter:llm": priors["llm_prior"],
+               **{"filter:" + semantic.memory_key(m): priors["memory_prior"] for m in snapshot["memories"]}}
+    ev = {key: [] for key in entries}
+    unscored = 0
+    latest, roots = {}, {}
+    for index, raw in enumerate(engine.raw_rows):
+        roots[raw["id"]] = roots[raw["amends"]] if raw["amends"] else raw["id"]
+        latest[roots[raw["id"]]] = index
+    for row in sorted(engine.rows, key=lambda r: latest.get(r["id"], -1)):
+        if row["outcome"] == "interrupted":
+            continue
+        did = row.get("decision_id")
+        if not did:
+            continue
+        receipt = load_direct(did)
+        if receipt is None:
+            unscored += 1
+            continue
+        state = receipt["semantic"]
+        cell = row["family"], row["resolved_effort"]
+        baseline = semantic.panel_lookup(state["worlds"]["llm"])[cell][row["outcome"]]
+        floor = priors["probability_floor"]
+        for key, panel in state["worlds"].items():
+            if key in entries:
+                if key.startswith("memory:") and list(cell) not in state["exposures"].get(key, []):
+                    continue
+                p = semantic.panel_lookup(panel)[cell][row["outcome"]]
+                score = math.log(max(floor, p)) - math.log(max(floor, baseline))
+                reference = semantic.panel_lookup(state["worlds"]["llm"])[cell]
+                candidate = semantic.panel_lookup(panel)[cell]
+                for field, measurement in (("tokens", row["tokens"]), ("seconds", effective_active_seconds(row))):
+                    if measurement is not None:
+                        observed = math.log(max(1, measurement))
+                        residual = observed - math.log(max(1, candidate[field]))
+                        base_residual = observed - math.log(max(1, reference[field]))
+                        score += priors["resource_weight"] * (base_residual ** 2 - residual ** 2) / (2 * priors["resource_noise_sd"] ** 2)
+                ev[key].append(row["weight"] * score)
+        actual = capability.cell_key(row)
+        for key, probs in receipt["capability"]["worlds"].items():
+            if key not in entries:
+                continue
+            p = probs[actual]
+            if key != "filter:llm" and p == receipt["capability"]["worlds"]["filter:llm"][actual]:
+                continue
+            ref_clean = semantic.panel_lookup(state["worlds"]["llm"])[cell]["clean"]
+            p, ref_clean = (p, ref_clean) if row["outcome"] == "clean" else (1 - p, 1 - ref_clean)
+            ev[key].append(row["weight"] * (math.log(max(floor, p)) - math.log(max(floor, ref_clean))))
+    scores = {key: math.log(prior) + priors["temperature"] * math.fsum(v * priors["recency"] ** age for age, v in enumerate(reversed(ev[key])))
+              for key, prior in entries.items()}
+    peak = max(scores.values())
+    mass = {key: math.exp(s - peak) for key, s in scores.items()}
+    total_mass = math.fsum(mass.values())
+    direct_beliefs = {
+        "revision": snapshot["revision"], "kind": "tempered-predictive-evidence", "unscored_runs": unscored,
+        "experts": [{"key": key, "weight": mass[key] / total_mass, "log_score": scores[key], "evidence_count": len(ev[key])}
+                    for key in sorted(entries)],
+    }
+
+    # 2. Direct capability.caught_record
+    failed = []
+    for row in engine.rows:
+        did = row.get("decision_id")
+        if row["outcome"] not in ("loud", "silent") or not did:
+            continue
+        receipt = load_direct(did)
+        if receipt is None:
+            continue
+        llm_cells = frozenset((c["family"], c["effort"]) for c in receipt["semantic"]["worlds"]["llm"])
+        if (row["family"], row["resolved_effort"]) not in llm_cells:
+            continue
+        days = max(0.0, (prepared - datetime.fromisoformat(row["observed_at"])).total_seconds() / 86400.0)
+        failed.append((row, named_host(receipt, did, names), evidence.age_factor(days, 14)))
+    shares = evidence.ticket_shares([(r["ticket"], a) for r, _, a in failed])
+    counted = [(r["outcome"] == "loud", name, a * s) for (r, name, a), s in zip(failed, shares)]
+    direct_caught = {
+        "host": "alpha",
+        "F_all": float(math.fsum(a for _, _, a in counted)),
+        "C_all": float(math.fsum(a for loud, _, a in counted if loud)),
+        "F_host": float(math.fsum(a for _, name, a in counted if name == "alpha")),
+        "C_host": float(math.fsum(a for loud, name, a in counted if loud and name == "alpha")),
+    }
+
+    # 3. Direct prediction.routed_runs
+    direct_routed = []
     for row in engine.rows:
         did = row.get("decision_id")
         if row["outcome"] not in ("clean", "loud", "silent") or not did:
             continue
-        receipt = loaded[did]
+        receipt = load_direct(did)
+        if receipt is None:
+            continue
         stored = prediction.stored_forecast(receipt)
         pair = row["family"], row["resolved_effort"]
-        routed_hosts.append((stored["host"], stored["guesses"][pair]["loud"]["guess"]))
-    # Direct caught_record hosts for failed runs.
-    failed_hosts = [decisions.host(loaded[row["decision_id"]])
-                    for row in engine.rows if row["outcome"] in ("loud", "silent") and row.get("decision_id")]
-    return {"routed_hosts": routed_hosts, "failed_hosts": failed_hosts, "prepared": prepared}
+        guessed = stored["guesses"].get(pair)
+        if guessed is None:
+            continue
+        values = {"loud": (1. if row["outcome"] == "loud" else 0., guessed["loud"]["guess"])}
+        if row["outcome"] != "loud":
+            values["silent"] = (1. if row["outcome"] == "silent" else 0., guessed["silent"]["guess"])
+        usage = usage_by_kind(row.get("execution_usage")) or {}
+        recorded = {"seconds": effective_active_seconds(row), "tokens": row.get("tokens"), **usage}
+        for kind, amount in recorded.items():
+            if amount is not None and amount > 0 and kind in guessed and guessed[kind]["positive"]:
+                values[kind] = (log_amount(amount), guessed[kind]["guess"])
+        days = max(0., (prepared - datetime.fromisoformat(row["observed_at"])).total_seconds() / 86400.)
+        if stored["named"]:
+            run_host, run_agent = stored["host"], stored["agents"].get((row["model"], row["effort"]))
+        else:
+            run_host, run_agent = named_host({}, did, names), family_agent(pair[0], names)
+        direct_routed.append({"host": run_host, "agent": run_agent, "family": pair[0], "effort": pair[1],
+                              "ticket": row["ticket"], "age": evidence.age_factor(days, 14.), "values": values})
+
+    # 4. Direct refine._possible
+    direct_possible = sum(
+        refine.receipt_format(engine.config, row["decision_id"]) == DECISION_FORMAT
+        for row in engine.rows if row["outcome"] in ("clean", "loud", "silent") and row.get("decision_id")
+    )
+
+    # 5. Direct refine.Record checks (guesses, scoring info, table g_loud/g_silent/g_sec)
+    record_table_guesses = []
+    chains, chain_roots = {}, {}
+    for raw in engine.raw_rows:
+        if raw["amends"] is None:
+            chain_roots[raw["id"]] = raw["id"]
+            chains[raw["id"]] = [raw]
+        else:
+            chain_roots[raw["id"]] = chain_roots[raw["amends"]]
+            chains[chain_roots[raw["id"]]].append(raw)
+    for chain in chains.values():
+        did = chain[0].get("decision_id")
+        if not did:
+            continue
+        receipt = load_direct(did)
+        if receipt is None:
+            continue
+        original = effective_rows(engine.config, chain[:1])[0]
+        pair = original["family"], original["resolved_effort"]
+        guessed = prediction.stored_forecast(receipt)["guesses"].get(pair)
+        for _ in chain:
+            record_table_guesses.append((guessed["loud"]["guess"], guessed["silent"]["guess"], guessed["seconds"]["guess"]))
+    record_run_guesses = {}
+    for row in engine.rows:
+        did = row.get("decision_id")
+        if row["outcome"] not in ("clean", "loud", "silent") or not did:
+            continue
+        receipt = load_direct(did)
+        if receipt is None:
+            continue
+        pair = row["family"], row["resolved_effort"]
+        info = refine._scoring_info(receipt)
+        if info is not None:
+            record_run_guesses[did, pair] = (prediction.stored_forecast(receipt)["guesses"][pair], info["epsilon"])
+
+    return {
+        "beliefs": direct_beliefs,
+        "caught": direct_caught,
+        "routed": direct_routed,
+        "possible": direct_possible,
+        "record_table_guesses": record_table_guesses,
+        "record_run_guesses": record_run_guesses,
+    }
 
 
 def test_a_second_engine_reads_no_receipt_and_gets_the_same_readings(tmp_path, monkeypatch):
     cells, ids = routed_store(tmp_path)
     first = Engine(directory=tmp_path)
-    ref = direct_reference(first)
+    direct = direct_readings(first)
     asked, loaded = counted_reads(monkeypatch)
     taken = readings(first)
     # Cold miss validates and loads each receipt exactly once.
     assert sorted(asked) == sorted(ids)
     assert sorted(loaded) == sorted(ids)
-    # Readings match direct receipt inspection (hosts and guesses are preserved, not dropped).
-    assert [(r["host"], r["values"]["loud"][1]) for r in taken["routed"]] == ref["routed_hosts"]
+    # Every reader matches the independent direct-load reference.
+    assert taken["beliefs"] == direct["beliefs"]
+    assert taken["caught"] == direct["caught"]
+    assert taken["routed"] == direct["routed"]
+    assert taken["possible"] == direct["possible"]
+    assert list(zip(taken["record"]["table"]["g_loud"], taken["record"]["table"]["g_silent"],
+                    taken["record"]["table"]["g_sec"])) == direct["record_table_guesses"]
+    assert {(r["group"][0], r["pair"]): (r["guesses"], r["epsilon"]) for r in taken["record"]["runs"]} == direct["record_run_guesses"]
     assert set(r["host"] for r in taken["routed"]) == {"alpha", "beta", None}
     assert taken["caught"]["F_host"] > 0 and taken["caught"]["F_all"] > taken["caught"]["F_host"]
-    assert taken["record"]["total"] == 3
-    assert len(taken["record"]["runs"]) == 3
     # The request commit keeps the facts the call took. (Scoring the request's own similar
     # runs still reads their receipts; that is bounded by the candidates, not the store.)
     filtered(first, cells, 0, 3, host="alpha")
@@ -159,26 +328,53 @@ def test_facts_are_taken_again_when_their_extraction_changes(tmp_path, monkeypat
     assert asked == [] and loaded == []
 
 
-def test_extract_stores_only_the_chosen_cell_capability_and_forecast(tmp_path):
+def test_extract_is_minimal_and_covers_non_chosen_forecasted_cells_without_reload(tmp_path, monkeypatch):
     cells, ids = routed_store(tmp_path)
+    # Persist facts first via a normal request commit while all rows match their chosen cells.
     first = Engine(directory=tmp_path)
     readings(first)
     filtered(first, cells, 0, 3, host="alpha")
+
+    engine = Engine(directory=tmp_path)
+    receipt = decisions.load(engine.config, ids[0], for_scoring=True)
+    # Pick a forecasted cell that was NOT the receipt's chosen cell.
+    chosen_pair = (receipt["chosen"]["model"], receipt["chosen"]["effort"])
+    llm_families = {(c["family"], c["effort"]) for c in receipt["semantic"]["worlds"]["llm"]}
+    other = next(
+        c for c in receipt["native_candidates"]
+        if (c["model"], c["effort"]) != chosen_pair
+        and (engine.config.data["models"][c["model"]]["family"], c["effort"]) in llm_families
+    )
+    # Engine.observe(..., decision_id=id) allows recording another forecasted cell against that receipt.
+    engine.observe("task", other["model"], other["effort"], "silent", decision_id=ids[0],
+                   task_text="Other forecasted cell", id="non-chosen-run")
+    direct = direct_readings(Engine(directory=tmp_path))
+
+    # Inspect the stored JSON extract: capability keeps only the chosen cell, panels keep only belief fields.
     db = sqlite3.connect(first.config.state_root / payload_store.NAME)
     try:
         rows = db.execute("SELECT decision_id, facts FROM receipt_facts").fetchall()
     finally:
         db.close()
     assert len(rows) == len(ids)
-    for decision_id, text in rows:
+    for _, text in rows:
         fact = json.loads(text)
-        # Capability worlds keep only the chosen cell's key(s), not all 4 cells in the inventory.
         for world_probs in fact["beliefs"]["capability"].values():
             assert len(world_probs) == 1
-        # Forecast keeps only the chosen cell's guess and agent, not every forecasted/candidate cell.
-        assert "guesses" not in fact["forecast"]
-        assert "agents" not in fact["forecast"]
-        assert "guess" in fact["forecast"] and "agent" in fact["forecast"]
+        for panel_row in fact["beliefs"]["panels"].values():
+            if panel_row is not None:
+                assert set(panel_row) == {"clean", "loud", "silent", "tokens", "seconds"}
+
+    # Warm engine reads ZERO receipts even for the non-chosen forecasted cell run.
+    asked, loaded = counted_reads(monkeypatch)
+    warm_engine = Engine(directory=tmp_path)
+    warm_routed = prediction.routed_runs(warm_engine, set(), datetime.fromisoformat(PREPARED), 14.)
+    warm_caught = capability.caught_record(warm_engine, "alpha", {"prepared_at": PREPARED, "half_life_days": 14})
+    warm_record = refine.Record(warm_engine)
+    assert warm_routed == direct["routed"]
+    assert warm_caught == direct["caught"]
+    assert warm_record.total == len(direct["record_run_guesses"])
+    assert asked == [] and loaded == []
 
 
 def test_warm_cache_still_validates_current_configuration(tmp_path):
@@ -192,6 +388,12 @@ def test_warm_cache_still_validates_current_configuration(tmp_path):
     renamed.config.data["project"] = "other-project"
     with pytest.raises(HowHardError, match="decision.project"):
         semantic.beliefs(renamed)
+
+    # Project identity mismatch raises decision.project_identity even on a warm cache hit.
+    wrong_id = Engine(directory=tmp_path)
+    wrong_id.config.project_identity = "0" * 32
+    with pytest.raises(HowHardError, match="decision.project_identity"):
+        receipt_facts.facts(wrong_id, ids[0])
 
     # Unknown risk class raises decision.risk_class even on a warm cache hit.
     no_class = Engine(directory=tmp_path)
@@ -207,20 +409,26 @@ def test_warm_cache_still_validates_current_configuration(tmp_path):
         semantic.beliefs(bad_model)
 
 
-def test_deleted_receipt_is_dropped_by_same_engine_and_after_refresh(tmp_path):
+def test_deleted_receipt_is_dropped_and_keep_never_inserts_orphans(tmp_path):
     cells, ids = routed_store(tmp_path)
     engine = Engine(directory=tmp_path)
     before = readings(engine)
-    filtered(engine, cells, 0, 3, host="alpha")
     assert before["beliefs"]["unscored_runs"] == 0
 
-    # Delete the first decision directly from the payload store.
+    # Delete ids[0] BEFORE keep() runs: keep() must not insert an orphan row for ids[0].
     db = sqlite3.connect(engine.config.state_root / payload_store.NAME)
     try:
         with db:
             db.execute("DELETE FROM decisions WHERE decision_id=?", (ids[0],))
     finally:
         db.close()
+    receipt_facts.keep(engine)
+    db = sqlite3.connect(engine.config.state_root / payload_store.NAME)
+    try:
+        kept_ids = {r[0] for r in db.execute("SELECT decision_id FROM receipt_facts")}
+    finally:
+        db.close()
+    assert ids[0] not in kept_ids and kept_ids == {ids[1], ids[2]}
 
     # Even before refresh(), semantic.beliefs sees the deletion and counts it as unscored.
     assert semantic.beliefs(engine)["unscored_runs"] == 1
@@ -242,7 +450,27 @@ def test_malformed_cache_row_is_ignored_and_reextracted_without_breaking_valid_r
     taken = readings(first)
     filtered(first, cells, 0, 3, host="alpha")
 
-    for bad_payload in ("{broken json", "{}", "null", '{"scored": true}'):
+    # Fetch one valid stored row to craft structurally subtle corruptions as well.
+    db = sqlite3.connect(first.config.state_root / payload_store.NAME)
+    try:
+        valid_row = json.loads(db.execute("SELECT facts FROM receipt_facts WHERE decision_id=?", (ids[0],)).fetchone()[0])
+    finally:
+        db.close()
+    empty_guess_row = json.loads(json.dumps(valid_row))
+    if "guesses" in empty_guess_row["forecast"]:
+        empty_guess_row["forecast"]["guesses"][0][2] = {}
+    else:
+        empty_guess_row["forecast"]["guess"] = {}
+    false_scored_v11 = json.dumps({"format": DECISION_FORMAT, "scored": False})
+
+    for bad_payload in (
+        "{broken json",
+        "{}",
+        "null",
+        '{"scored": true}',
+        false_scored_v11,
+        json.dumps(empty_guess_row),
+    ):
         db = sqlite3.connect(first.config.state_root / payload_store.NAME)
         try:
             with db:
@@ -314,14 +542,43 @@ def test_engine_picks_up_table_created_later_by_another_engine(tmp_path, monkeyp
     assert asked == [] and loaded == []
 
 
-def test_possible_handles_unhashable_format_without_type_error(tmp_path):
+def test_possible_handles_malformed_format_and_v10_null_selection_without_crashing(tmp_path):
     cells, ids = routed_store(tmp_path)
     engine = Engine(directory=tmp_path)
-    bad = {"format": []}
-    bad_id = digest(bad)
-    payload_store.put(engine.config, "decisions", bad_id, canonical(bad) + b"\n")
+
+    # 1. Unhashable format: []
+    bad_fmt = {"format": []}
+    bad_fmt_id = digest(bad_fmt)
+    payload_store.put(engine.config, "decisions", bad_fmt_id, canonical(bad_fmt) + b"\n")
     with pytest.raises(HowHardError, match="decision.format"):
-        decisions.load(engine.config, bad_id, for_scoring=True)
-    # Attach an observation pointing to the unhashable-format receipt and verify _possible does not raise TypeError.
-    engine.rows.append({**engine.rows[0], "id": "obs-bad-format", "decision_id": bad_id})
+        decisions.load(engine.config, bad_fmt_id, for_scoring=True)
+
+    # 2. v10 receipt with selection: None (must raise HowHardError, not AttributeError).
+    v11 = decisions.load(engine.config, ids[0], for_scoring=True)
+    v10_bad = {k: v for k, v in v11.items() if k not in ("host", "request_snapshot")}
+    v10_bad["format"] = LEGACY_DECISION_V10
+    v10_bad["native_candidates"] = [{k: v for k, v in c.items() if k != "agent"} for c in v10_bad["native_candidates"]]
+    v10_bad["semantic"] = {k: v for k, v in v10_bad["semantic"].items()
+                           if k not in ("evidence_candidates", "prediction", "stored_forecasts")}
+    v10_bad["selection"] = None
+    v10_bad_id = digest(v10_bad)
+    payload_store.put(engine.config, "decisions", v10_bad_id, canonical(v10_bad) + b"\n")
+    with pytest.raises(HowHardError, match="decision.selection"):
+        decisions.load(engine.config, v10_bad_id, for_scoring=True)
+
+    engine.rows.append({**engine.rows[0], "id": "obs-bad-format", "decision_id": bad_fmt_id})
+    engine.rows.append({**engine.rows[0], "id": "obs-v10-null-selection", "decision_id": v10_bad_id})
     assert refine._possible(engine) == len(ids)
+
+
+def test_legacy_unscored_receipt_is_read_once_on_cold_miss(tmp_path, monkeypatch):
+    cells, ids = routed_store(tmp_path)
+    engine = Engine(directory=tmp_path)
+    v6 = {"format": "howhard-decision-v6", "legacy": True}
+    v6_id = digest(v6)
+    payload_store.put(engine.config, "decisions", v6_id, canonical(v6) + b"\n")
+    asked, loaded = counted_reads(monkeypatch)
+    fact = receipt_facts.facts(engine, v6_id)
+    assert fact == {"format": None, "scored": False}
+    assert asked == [v6_id]
+    assert loaded == [v6_id]

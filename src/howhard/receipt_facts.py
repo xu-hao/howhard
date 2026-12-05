@@ -2,10 +2,10 @@
 
 A stored receipt is several megabytes of JSON, nearly all of it forecasts for every cell.
 Routing and refinement read a few kilobytes of it for every finished run on record: what
-the decision guessed for the cell that ran, its host and agent, the cells it forecast, the
-run's own cell in each forecast and capability world, and the inputs of a rescoring. Reading
-whole receipts for that cost about a minute and a half per routing call on a store of a
-thousand runs, growing with every run; holding them all in memory instead would take
+the decision guessed for each forecasted cell, its host and agents, the cells it forecast,
+the run's own cell in each forecast and capability world, and the inputs of a rescoring.
+Reading whole receipts for that cost about a minute and a half per routing call on a store
+of a thousand runs, growing with every run; holding them all in memory instead would take
 gigabytes.
 
 Each receipt's facts are taken once, from the receipt as ``decisions.load`` checks and
@@ -22,10 +22,23 @@ a later call that reads them see the same values.
 import json
 import sqlite3
 
+from .context import (
+    DECISION_FORMAT,
+    LEGACY_DECISION_V7,
+    LEGACY_DECISION_V8,
+    LEGACY_DECISION_V9,
+    LEGACY_DECISION_V10,
+)
 from .validation import HowHardError
 
 EXTRACTION = 1
 TABLE = "receipt_facts"
+SCORED_FORMATS = (DECISION_FORMAT, LEGACY_DECISION_V10, LEGACY_DECISION_V9, LEGACY_DECISION_V8, LEGACY_DECISION_V7)
+BELIEF_PANEL_FIELDS = ("clean", "loud", "silent", "tokens", "seconds")
+RATE_KINDS = ("loud", "silent")
+REQUIRED_AMOUNT_KINDS = ("seconds", "tokens")
+OPTIONAL_AMOUNT_KINDS = ("input", "output", "cache_read", "cache_write", "cache_write_5m", "cache_write_1h")
+ALLOWED_GUESS_KINDS = set(RATE_KINDS) | set(REQUIRED_AMOUNT_KINDS) | set(OPTIONAL_AMOUNT_KINDS)
 
 
 def fact_format():
@@ -35,13 +48,16 @@ def fact_format():
 
 def state():
     """A new engine's facts: those known by ID, those taken but not yet kept, and whether the store was read."""
-    return {"known": {}, "pending": {}, "read": False}
+    return {"known": {}, "pending": {}, "read": False, "pending_dirty": False}
 
 
 def reset(engine):
     """Clear in-memory cached facts so a refreshed engine rechecks the store."""
-    engine.receipt_facts["known"].clear()
-    engine.receipt_facts["read"] = False
+    state_ = engine.receipt_facts
+    state_["known"].clear()
+    state_["read"] = False
+    if state_["pending"]:
+        state_["pending_dirty"] = True
 
 
 def prune_deleted(engine):
@@ -56,6 +72,7 @@ def prune_deleted(engine):
         state_["known"].clear()
         state_["pending"].clear()
         state_["read"] = False
+        state_["pending_dirty"] = False
         if formats is not None:
             formats.clear()
         return
@@ -74,33 +91,70 @@ def prune_deleted(engine):
                 formats.pop(decision_id, None)
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and type(value) is not bool
+
+
 def _encode(value):
     # Insertion order is kept: some readers sum over these values in order.
     return json.dumps(value, separators=(",", ":"), allow_nan=True)
 
 
-def _extract(receipt, receipt_format):
+def _pack_guess(guess):
+    packed = {}
+    for kind, entry in guess.items():
+        if kind in RATE_KINDS:
+            packed[kind] = [entry["guess"], entry["s_stated"]]
+        else:
+            packed[kind] = [entry["guess"], entry["s_stated"], entry["positive"], entry["exact_zero"]]
+    return packed
+
+
+def _unpack_guess(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("malformed guess map")
+    for kind in (*RATE_KINDS, *REQUIRED_AMOUNT_KINDS):
+        if kind not in raw:
+            raise ValueError(f"missing guess kind {kind}")
+    unpacked = {}
+    for kind, item in raw.items():
+        if kind not in ALLOWED_GUESS_KINDS or not isinstance(item, list):
+            raise ValueError(f"malformed guess entry {kind}")
+        if kind in RATE_KINDS:
+            if len(item) != 2 or not (_is_number(item[0]) and _is_number(item[1])):
+                raise ValueError(f"malformed rate guess {kind}")
+            unpacked[kind] = {"guess": item[0], "s_stated": item[1]}
+        else:
+            if (len(item) != 4 or not (_is_number(item[0]) and _is_number(item[1]))
+                    or type(item[2]) is not bool or type(item[3]) is not bool):
+                raise ValueError(f"malformed amount guess {kind}")
+            unpacked[kind] = {"guess": item[0], "s_stated": item[1], "positive": item[2], "exact_zero": item[3]}
+    return unpacked
+
+
+def _extract(receipt):
     """The facts of a receipt as ``decisions.load`` returns it; ``None`` for one too old to score."""
     if receipt is None:
-        return {"format": receipt_format, "scored": False}
+        return {"format": None, "scored": False}
     from .capability import cell_key
-    from .context import DECISION_FORMAT
-    from .decisions import host as decision_host
-    from .prediction import guesses as cell_guesses
+    from .prediction import stored_forecast
     from .refine import _scoring_info
     from .semantic import panel_lookup
     semantic = receipt["semantic"]
     panels = {key: panel_lookup(panel) for key, panel in semantic["worlds"].items()}
-    experts = semantic["beliefs"]["experts"]
+    forecast = stored_forecast(receipt)
     chosen = receipt["chosen"]
     cell = chosen["family"], chosen["effort"]
-    chosen_pair = chosen["model"], chosen["effort"]
-    covered = all(e["key"] in panels for e in experts)
-    guess = cell_guesses(panels, experts, cell) if covered and all(cell in panels[e["key"]] for e in experts) else None
-    agent = None
-    for candidate in receipt["native_candidates"]:
-        if (candidate["model"], candidate["effort"]) == chosen_pair:
-            agent = candidate.get("agent")
+    llm_cells = {(c["family"], c["effort"]) for c in semantic["worlds"]["llm"]}
+    # Keep agent labels only for candidates whose (family, effort) was forecasted.
+    cap_families = {(c["model"], c["effort"]): c["family"]
+                    for c in receipt["capability"].get("cells", ())
+                    if "model" in c and "effort" in c and "family" in c}
+    agents = [
+        [model, effort, agent]
+        for (model, effort), agent in forecast["agents"].items()
+        if (model, effort) not in cap_families or (cap_families[model, effort], effort) in llm_cells
+    ]
     chosen_keys = {cell_key(chosen)}
     for item in receipt["capability"].get("cells", ()):
         if (item.get("family"), item.get("effort")) == cell and "key" in item:
@@ -109,6 +163,10 @@ def _extract(receipt, receipt_format):
         key: {ck: probs[ck] for ck in chosen_keys if ck in probs}
         for key, probs in receipt["capability"].get("worlds", {}).items()
     }
+    belief_panels = {}
+    for key in semantic["worlds"]:
+        row = panels[key].get(cell)
+        belief_panels[key] = None if row is None else {field: row[field] for field in BELIEF_PANEL_FIELDS}
     exposures = semantic.get("exposures", {})
     return {
         "format": receipt["format"], "scored": True,
@@ -121,17 +179,16 @@ def _extract(receipt, receipt_format):
         "host": {key: receipt[key] for key in ("format", "host") if key in receipt},
         "cells": [[c["family"], c["effort"]] for c in semantic["worlds"]["llm"]],
         "forecast": {
-            "named": receipt["format"] == DECISION_FORMAT,
-            "host": decision_host(receipt),
-            "chosen": [chosen["model"], chosen["effort"]],
-            "agent": agent,
-            "guess": guess,
+            "named": forecast["named"],
+            "host": forecast["host"],
+            "agents": agents,
+            "guesses": [[family, effort, _pack_guess(guess)] for (family, effort), guess in forecast["guesses"].items()],
         },
         # A run's own cell is always the decision's chosen one; ``semantic.beliefs`` checks it.
         "beliefs": {
             "task_type": receipt["task_type"],
             "cell": list(cell),
-            "panels": {key: panels[key].get(cell) for key in semantic["worlds"]},
+            "panels": belief_panels,
             "exposed": {key: list(cell) in exposures.get(key, []) for key in semantic["worlds"]},
             "capability": cap_worlds,
         },
@@ -144,14 +201,21 @@ def _decode(text):
     if not isinstance(value, dict) or type(value.get("scored")) is not bool or "format" not in value:
         raise ValueError("malformed receipt_facts row")
     if not value["scored"]:
+        if value["format"] is not None:
+            raise ValueError("malformed unscored receipt_facts row")
         return value
+    if value["format"] not in SCORED_FORMATS:
+        raise ValueError("malformed scored receipt_facts format")
     check = value["check"]
     forecast = value["forecast"]
     beliefs = value["beliefs"]
+    scoring = value["scoring"]
     if not (isinstance(check, dict) and isinstance(forecast, dict) and isinstance(beliefs, dict)
-            and isinstance(value["host"], dict) and isinstance(value["cells"], list)
-            and "scoring" in value):
+            and isinstance(value["host"], dict) and isinstance(value["cells"], list)):
         raise ValueError("malformed receipt_facts row")
+    if scoring is not None and not (isinstance(scoring, dict) and "prepared_at" in scoring
+                                    and "epsilon" in scoring and "candidates" in scoring):
+        raise ValueError("malformed receipt_facts scoring")
     chosen_meta = check["chosen"]
     if not (isinstance(chosen_meta, dict)
             and all(isinstance(chosen_meta.get(k), str) for k in ("model", "family", "effort"))
@@ -159,15 +223,43 @@ def _decode(text):
             and isinstance(check.get("project_identity"), str)
             and isinstance(check.get("risk_class"), str)):
         raise ValueError("malformed receipt_facts check")
-    if not (type(forecast.get("named")) is bool and isinstance(forecast.get("chosen"), list)
-            and len(forecast["chosen"]) == 2 and "host" in forecast and "agent" in forecast and "guess" in forecast):
+    cells = []
+    for pair in value["cells"]:
+        if not (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str)):
+            raise ValueError("malformed receipt_facts cells")
+        cells.append((pair[0], pair[1]))
+    if not (type(forecast.get("named")) is bool and "host" in forecast
+            and (forecast["host"] is None or isinstance(forecast["host"], str))
+            and isinstance(forecast.get("agents"), list) and isinstance(forecast.get("guesses"), list)):
         raise ValueError("malformed receipt_facts forecast")
+    agents = {}
+    for entry in forecast["agents"]:
+        if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
+                and isinstance(entry[1], str) and (entry[2] is None or isinstance(entry[2], str))):
+            raise ValueError("malformed receipt_facts agents")
+        agents[entry[0], entry[1]] = entry[2]
+    guesses = {}
+    for entry in forecast["guesses"]:
+        if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str) and isinstance(entry[1], str)):
+            raise ValueError("malformed receipt_facts guesses")
+        guesses[entry[0], entry[1]] = _unpack_guess(entry[2])
     if not (isinstance(beliefs.get("task_type"), str) and isinstance(beliefs.get("cell"), list)
-            and len(beliefs["cell"]) == 2 and isinstance(beliefs.get("panels"), dict)
-            and isinstance(beliefs.get("exposed"), dict) and isinstance(beliefs.get("capability"), dict)):
+            and len(beliefs["cell"]) == 2 and all(isinstance(x, str) for x in beliefs["cell"])
+            and isinstance(beliefs.get("panels"), dict) and isinstance(beliefs.get("exposed"), dict)
+            and isinstance(beliefs.get("capability"), dict)):
         raise ValueError("malformed receipt_facts beliefs")
-    value["cells"] = frozenset(tuple(pair) for pair in value["cells"])
-    forecast["chosen"] = tuple(forecast["chosen"])
+    for panel_row in beliefs["panels"].values():
+        if panel_row is not None and not (isinstance(panel_row, dict)
+                                          and all(k in panel_row and _is_number(panel_row[k]) for k in BELIEF_PANEL_FIELDS)):
+            raise ValueError("malformed receipt_facts belief panel")
+    for exposed in beliefs["exposed"].values():
+        if type(exposed) is not bool:
+            raise ValueError("malformed receipt_facts exposed")
+    for world_probs in beliefs["capability"].values():
+        if not isinstance(world_probs, dict) or not all(isinstance(k, str) and _is_number(v) for k, v in world_probs.items()):
+            raise ValueError("malformed receipt_facts capability")
+    value["cells"] = frozenset(cells)
+    value["forecast"] = {"named": forecast["named"], "host": forecast["host"], "agents": agents, "guesses": guesses}
     beliefs["cell"] = tuple(beliefs["cell"])
     return value
 
@@ -210,17 +302,19 @@ def _read(engine):
                 except (ValueError, KeyError, TypeError):
                     continue
             state_["read"] = True
-        if state_["pending"]:
-            has_decisions = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").fetchone() is not None
-            present = {row[0] for row in db.execute("SELECT decision_id FROM decisions")} if has_decisions else set()
-            for decision_id in list(state_["pending"]):
-                if decision_id not in present:
-                    state_["pending"].pop(decision_id, None)
-                elif decision_id not in state_["known"]:
-                    try:
-                        state_["known"][decision_id] = _decode(state_["pending"][decision_id])
-                    except (ValueError, KeyError, TypeError):
+        if state_["pending_dirty"]:
+            state_["pending_dirty"] = False
+            if state_["pending"]:
+                has_decisions = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").fetchone() is not None
+                present = {row[0] for row in db.execute("SELECT decision_id FROM decisions")} if has_decisions else set()
+                for decision_id in list(state_["pending"]):
+                    if decision_id not in present:
                         state_["pending"].pop(decision_id, None)
+                    elif decision_id not in state_["known"]:
+                        try:
+                            state_["known"][decision_id] = _decode(state_["pending"][decision_id])
+                        except (ValueError, KeyError, TypeError):
+                            state_["pending"].pop(decision_id, None)
     finally:
         db.close()
 
@@ -249,39 +343,12 @@ def facts(engine, decision_id):
     if not exists(engine.config, decision_id):
         return None
     receipt = load(engine.config, decision_id, for_scoring=True)
-    if receipt is None:
-        from .refine import receipt_format
-        text = _encode(_extract(None, receipt_format(engine.config, decision_id)))
-    else:
-        text = _encode(_extract(receipt, None))
+    text = _encode(_extract(receipt))
     value = _decode(text)
     _check_config(engine.config, value)
     engine.receipt_facts["pending"][decision_id] = text
     known[decision_id] = value
     return value
-
-
-def forecast_for(engine, decision_id, fact, model, effort, pair):
-    """The forecast metadata and merged guesses for one run's cell.
-
-    Every normally observed run matches the decision's chosen cell and reads the kept extract;
-    a synthetic row naming another cell of the same decision falls back to ``decisions.load``.
-    """
-    if fact is None or not fact["scored"]:
-        return None
-    stored = fact["forecast"]
-    if pair == fact["beliefs"]["cell"] and (model, effort) == stored["chosen"]:
-        return {"named": stored["named"], "host": stored["host"],
-                "agent": stored["agent"], "guess": stored["guess"]}
-    from .decisions import load
-    from .prediction import stored_forecast
-    receipt = load(engine.config, decision_id, for_scoring=True)
-    if receipt is None:
-        return None
-    full = stored_forecast(receipt)
-    return {"named": full["named"], "host": full["host"],
-            "agent": full["agents"].get((model, effort)),
-            "guess": full["guesses"].get(pair)}
 
 
 def keep(engine):

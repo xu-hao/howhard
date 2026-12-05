@@ -165,6 +165,8 @@ def load(config, source, *, for_scoring=False):
     inventory = validate(value["native_candidates"], labels=named)
     def priced(c):
         return all(v is not None for v in c["rate_card"]["rates"].values()) if "rate_card" in c else c.get("usd_per_mtok") is not None
+    if not isinstance(value["selection"], dict):
+        raise HowHardError("decision.selection: expected an object")
     from .semantic import validate_receipt as validate_semantic
     validate_semantic(value["semantic"], decision_format=value["format"], selection=value["selection"],
                       host=host(value), inventory=inventory)

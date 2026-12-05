@@ -10,11 +10,12 @@
   Project, project-identity, risk-class and chosen-cell registry checks still run on every
   read; full content-hash and candidate-inventory validation runs when facts are extracted.
   On one 8.8 GB state with about 1,000 routed runs, a warm `context --auto-decide` call went
-  from 115 seconds to 14–15 seconds, with reader results identical to loading receipts
-  directly. Warm peak memory stayed at 596–626 MB (634 MB on 7.1.0), and the kept facts take
-  1.65 MB. The first call after upgrading takes every receipt's facts once (67 seconds on
-  that store). Recording an outcome gains too, because its refinement check also read every
-  routed receipt.
+  from 115 seconds to 17 seconds, with reader results identical to loading receipts
+  directly. Warm peak memory stayed at 597–603 MB (634 MB on 7.1.0), and the kept facts take
+  3.05 MB. The first call on an already-embedded store after upgrading takes every receipt's
+  facts once (66 seconds, 644 MB peak RSS on that store). Recording an outcome gains too,
+  because its refinement check also read every routed receipt once the store reaches the
+  refinement threshold.
 
 ## 7.1.0 — 2026-12-04
 

@@ -1672,11 +1672,12 @@ Load a full receipt by ID when the complete context or selection is needed.
 (receipt-facts)=
 `receipt_facts` keeps what routing and refinement read from each stored receipt, so a
 call does not parse every receipt on record. Each receipt is several megabytes of JSON,
-nearly all of it forecasts for every cell; for each finished run, the readers use about a
-kilobyte of it:
-- the decision's merged guesses and agent label for the chosen cell, its host, and the
-  cells it forecast;
-- the run's own cell in each forecast and capability world;
+nearly all of it forecasts for every cell; for each finished run, the readers use a few
+kilobytes of it:
+- the decision's merged guesses and agent labels for its forecasted cells, its host, and
+  the cells it forecast;
+- the run's own cell in each forecast world (outcome probabilities, tokens and seconds) and
+  capability world;
 - the inputs of a rescoring, the receipt's format, and the project, risk class and chosen
   cell checked against the current configuration.
 
