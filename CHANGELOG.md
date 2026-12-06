@@ -1,5 +1,17 @@
 # Changelog
 
+## 7.2.1 — 2026-12-06
+
+A patch release: `scripts/verify-wheel.py` now reads the expected package version directly
+from `src/howhard/__init__.py` in the gated checkout instead of `importlib.metadata`,
+making release gates immune to stale editable environment metadata. Fully compatible with
+7.1.0–7.2.0 stores and receipts.
+
+- **Read checkout version in `scripts/verify-wheel.py` (#207).** Replaced
+  `importlib.metadata.version("howhard")` with AST parsing of `src/howhard/__init__.py`
+  and added regression coverage in `tests/test_packaging.py`.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.2.1` (#209).
+
 ## 7.2.0 — 2026-12-06
 
 A minor release: execution usage accounting now exposes a pluggable `UsageAdapter` ABC and

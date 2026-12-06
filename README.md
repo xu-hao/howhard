@@ -30,11 +30,11 @@ Install the 7.1 backend from the tagged GitHub release in your project directory
 ```sh
 python3 -m venv .venv-howhard
 . .venv-howhard/bin/activate
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.2.0"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.2.1"
 howhard --version
 ```
 
-Expect `howhard 7.2.0`. Keep the environment active and start your agent from the same
+Expect `howhard 7.2.1`. Keep the environment active and start your agent from the same
 shell so it can find `howhard`. An existing GUI session may need the absolute path to
 `.venv-howhard/bin/howhard` in your project.
 
