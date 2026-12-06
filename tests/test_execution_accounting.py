@@ -419,9 +419,13 @@ def test_unlisted_host_version_is_accepted_while_empty_or_denylisted_version_is_
 
     result = collect(artifact(tmp_path, codex_events(), host_version="0.999.0"))
     assert result["status"] == "complete" and result["provenance"]["host_version"] == "0.999.0"
-    for bad in ("", "   ", None):
+    for bad in ("", "   ", None, " 0.166.0", "0.166.0 ", " 0.166.0 "):
         with pytest.raises(HowHardError, match="host_version"):
             collect(artifact(tmp_path, codex_events(), host_version=bad))
+    padded = deepcopy(result)
+    padded["provenance"]["host_version"] = " 0.999.0 "
+    with pytest.raises(HowHardError, match="host_version"):
+        validate(padded)
     monkeypatch.setitem(accounting.UNSUPPORTED_HOSTS, "codex-exec-v1", ("0.999.0",))
     with pytest.raises(HowHardError, match="unsupported host/schema"):
         collect(artifact(tmp_path, codex_events(), host_version="0.999.0"))
