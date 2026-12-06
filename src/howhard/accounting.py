@@ -141,7 +141,7 @@ def validate(value):
         raise HowHardError('usage provenance.completed: expected explicit boolean')
     if value['status'] == 'complete' and p.get('completed') is not True:
         raise HowHardError('execution_usage: complete requires a completed source boundary')
-    for key in ('host_version', 'session_id', 'coordinate_id'):
+    for key in ('session_id', 'coordinate_id'):
         text(p[key], 'usage provenance.' + key)
     if not isinstance(p['artifact_sha256'], str) or len(p['artifact_sha256']) != 64 or any(c not in '0123456789abcdef' for c in p['artifact_sha256']):
         raise HowHardError('usage provenance: invalid artifact hash')
@@ -234,8 +234,8 @@ def duplicates(rows):
 
 
 def _host_version(adapter, value, where):
-    if not isinstance(value, str) or not value.strip():
-        raise HowHardError(where + ': expected a non-empty string')
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise HowHardError(where + ': expected a non-empty trimmed string')
     if value in UNSUPPORTED_HOSTS[adapter]:
         raise HowHardError(where + ': unsupported host/schema combination')
     return value
