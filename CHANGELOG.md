@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 7.1.3 — 2026-12-06
+
+A patch release: usage adapters now validate artifacts by schema instead of pinning an
+exact host-version allowlist, rejecting unknown token-bearing fields and incompatible
+flags loudly while recording `host_version` in provenance. Fully compatible with 7.1.0–7.1.2
+stores and receipts.
 
 - **Usage adapters validate by schema instead of pinning exact host versions (#197).**
   Replaced the exact `SUPPORTED_HOSTS` allowlist in `howhard.accounting` with schema-driven
