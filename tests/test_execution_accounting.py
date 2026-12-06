@@ -909,3 +909,93 @@ def test_a_captured_claude_2_1_337_session_transcript_collects_complete_usage(tm
     assert collect(sdk_manifest(tmp_path, host_version="2.1.337"))["status"] == "complete"
     with pytest.raises(HowHardError, match="modelUsage"):
         collect(sdk_manifest(tmp_path, sdk_event(is_error=True, modelUsage={}), host_version="2.1.337"))
+
+
+def test_pluggable_usage_adapter_registry_supports_fourth_backend_end_to_end(tmp_path, monkeypatch):
+    from howhard import Engine
+    from howhard import accounting
+    from howhard.accounting import (
+        UsageAdapter,
+        get_usage_adapter,
+        register_usage_adapter,
+        registered_usage_adapters,
+        summary,
+        unregister_usage_adapter,
+    )
+
+    class CustomCliAdapter(UsageAdapter):
+        @property
+        def name(self):
+            return "custom-cli-v1"
+
+        @property
+        def cost_source(self):
+            return "custom-client"
+
+        def parse_events(self, events, manifest, baseline_state):
+            records, terminal = [], False
+            for idx, ev in enumerate(events):
+                if ev.get("kind") == "turn":
+                    if ev.get("sid") != manifest["session_id"]:
+                        raise HowHardError("Custom source session identity mismatch")
+                    u = ev["tokens"]
+                    normalized = counts(input=u["in"], output=u["out"], cache_read=u.get("cached", 0))
+                    records.append((
+                        f"turn-{idx}",
+                        manifest["model"],
+                        manifest["service_tier"],
+                        normalized,
+                        ev.get("usd"),
+                        sum(normalized.values()),
+                    ))
+                    terminal = bool(ev.get("done"))
+            return records, terminal, False
+
+    with pytest.raises(HowHardError, match="UsageAdapter"):
+        register_usage_adapter(object())
+
+    register_usage_adapter(CustomCliAdapter())
+    try:
+        assert "custom-cli-v1" in registered_usage_adapters()
+        assert get_usage_adapter("custom-cli-v1").name == "custom-cli-v1"
+
+        events = [{"kind": "turn", "sid": "custom-sess", "tokens": {"in": 50, "out": 25, "cached": 10}, "usd": 0.03, "done": True}]
+        m = artifact(
+            tmp_path,
+            events,
+            adapter="custom-cli-v1",
+            host_version="3.0.0",
+            session_id="custom-sess",
+            execution_id="run-custom",
+            provider="custom-provider",
+            model="custom/model-a",
+        )
+        envelope = collect(m)
+        assert envelope["status"] == "complete"
+        assert envelope["provenance"]["adapter"] == "custom-cli-v1"
+        assert envelope["provenance"]["host_version"] == "3.0.0"
+        assert envelope["segments"][0]["tokens"] == counts(input=50, output=25, cache_read=10)
+        assert envelope["segments"][0]["estimated_cost"] == {
+            "usd": 0.03,
+            "source": "custom-client",
+            "version": "3.0.0",
+        }
+        validate(envelope)
+
+        # Works through Engine.attach_usage and summary() without modifying accounting.py.
+        engine = Engine(directory=tmp_path)
+        engine.observe("task", "custom/model-a", "high", "clean", native=True, id="run-custom")
+        engine.attach_usage("run-custom", m, id="run-custom-usage")
+        agg = summary(engine.rows)
+        assert agg["statuses"]["complete"] == 1
+        assert agg["tokens"]["input"]["total"] == 50
+        assert agg["estimated_cost"]["total_usd"] == pytest.approx(0.03)
+
+        # Denylist works for dynamically registered adapters too.
+        monkeypatch.setitem(accounting.UNSUPPORTED_HOSTS, "custom-cli-v1", ("3.0.0",))
+        with pytest.raises(HowHardError, match="unsupported host/schema"):
+            collect(m)
+    finally:
+        unregister_usage_adapter("custom-cli-v1")
+
+    assert "custom-cli-v1" not in registered_usage_adapters()

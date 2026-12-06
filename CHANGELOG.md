@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Pluggable `UsageAdapter` registry for execution usage accounting (#203).** Replaced the
+  hardcoded per-adapter `if/elif` dispatch in `howhard.accounting` with a `UsageAdapter`
+  abstract base class and dynamic registry (`register_usage_adapter`,
+  `unregister_usage_adapter`, `get_usage_adapter`, `registered_usage_adapters`). Built-in
+  adapters (`codex-exec-v1`, `codex-session-v1`, `claude-sdk-v1`, `claude-session-v1`,
+  `agy-print-v1`, `agy-transcript-v1`) are registered by default, and custom backends work
+  through `collect()`, `validate()`, `duplicates()`, `Engine.attach_usage()`, `summary()`,
+  and `UNSUPPORTED_HOSTS` without modifying `howhard.accounting`.
+
 ## 7.1.3 — 2026-12-06
 
 A patch release: usage adapters now validate artifacts by schema instead of pinning an

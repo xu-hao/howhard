@@ -1286,7 +1286,12 @@ model and tier. Adapters validate artifacts by schema rather than pinning an exa
 version allowlist: `codex-exec-v1` and `codex-session-v1` for Codex, `claude-session-v1`
 and `claude-sdk-v1` for Claude Code, and `agy-print-v1` (`agy --output-format
 stream-json`) and `agy-transcript-v1` (`.system_generated/logs/transcript.jsonl`) for
-Antigravity. Every manifest still requires a nonempty `host_version` string recorded in
+Antigravity. Additional backends can register custom `UsageAdapter` subclasses through
+`howhard.accounting.register_usage_adapter()` (and inspect or remove them with
+`get_usage_adapter()`, `registered_usage_adapters()`, and `unregister_usage_adapter()`)
+without modifying `howhard.accounting`; `collect()`, `validate()`, `duplicates()`,
+`Engine.attach_usage()`, `summary()`, and `UNSUPPORTED_HOSTS` honor every registered
+adapter automatically. Every manifest still requires a nonempty `host_version` string recorded in
 provenance (for `claude-sdk-v1`, supply the underlying Claude Code runtime version rather
 than an SDK wrapper package version); only versions listed in `UNSUPPORTED_HOSTS` as known
 incompatible are refused by version, while unknown token-bearing fields, incompatible

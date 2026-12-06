@@ -1,4 +1,5 @@
 """Versioned, offline execution usage collection from explicitly owned artifacts."""
+import abc
 from copy import deepcopy
 from datetime import datetime
 import hashlib
@@ -130,7 +131,7 @@ def validate(value):
     text(value['execution_id'], 'execution_usage.execution_id')
     p = value['provenance']
     keys(p, ['adapter', 'host_version', 'artifact_sha256', 'session_id', 'start', 'end', 'scope', 'coordinate_id'], ['baseline_sha256', 'agent_id', 'completed'], where='usage provenance')
-    if p['adapter'] not in ADAPTERS or p['scope'] not in ('self', 'inclusive'):
+    if p['adapter'] not in _USAGE_ADAPTERS or p['scope'] not in ('self', 'inclusive'):
         raise HowHardError('usage provenance: unsupported adapter or scope')
     _host_version(p['adapter'], p['host_version'], 'usage provenance.host_version')
     if 'agent_id' in p:
@@ -236,7 +237,7 @@ def duplicates(rows):
 def _host_version(adapter, value, where):
     if not isinstance(value, str) or not value.strip() or value != value.strip():
         raise HowHardError(where + ': expected a non-empty trimmed string')
-    if value in UNSUPPORTED_HOSTS[adapter]:
+    if value in UNSUPPORTED_HOSTS.get(adapter, ()):
         raise HowHardError(where + ': unsupported host/schema combination')
     return value
 
@@ -330,115 +331,54 @@ def _agy_model(reported, model, where):
         raise HowHardError(where + ': model does not match manifest model')
 
 
-def collect(manifest):
-    keys(manifest, ['format', 'execution_id', 'host_version', 'adapter', 'source', 'session_id', 'scope', 'start', 'end', 'completed', 'provider', 'model', 'service_tier'],
-         ['included_sessions', 'included_agents', 'rate_card', 'baseline', 'coordinate_id', 'agent_id', 'seconds', 'active_seconds', 'queue_wait_seconds'], where='usage manifest')
-    duration_fields = any(k in manifest for k in ('seconds', 'active_seconds', 'queue_wait_seconds'))
-    if duration_fields:
-        derived_seconds, derived_active, derived_queue = validate_duration_breakdown(
-            manifest.get('seconds'), manifest.get('active_seconds'), manifest.get('queue_wait_seconds'), 'usage manifest'
-        )
-    if manifest['format'] != 'howhard-usage-manifest-v1' or manifest['adapter'] not in ADAPTERS:
-        raise HowHardError('usage manifest: unsupported format/adapter')
-    _host_version(manifest['adapter'], manifest['host_version'], 'usage manifest.host_version')
-    if type(manifest['completed']) is not bool or manifest['scope'] not in ('self', 'inclusive'):
-        raise HowHardError('usage manifest: explicit completion and scope required')
-    for key in ('execution_id', 'provider', 'model', 'session_id'):
-        text(manifest[key], 'usage manifest.' + key)
-    for key in ('agent_id', 'coordinate_id', 'service_tier'):
-        if key in manifest and manifest[key] is not None:
-            text(manifest[key], 'usage manifest.' + key)
-    if ('agent_id' in manifest and manifest['agent_id'] is None) or ('coordinate_id' in manifest and manifest['coordinate_id'] is None):
-        raise HowHardError('usage manifest: agent_id/coordinate_id must be explicit nonempty identities')
-    start, end = manifest['start'], manifest['end']
-    if type(start) is not int or type(end) is not int or start < 0 or end <= start or end - start > MAX_SPAN:
-        raise HowHardError('usage manifest: invalid or oversized byte span')
-    path = Path(text(manifest['source'], 'usage manifest.source'))
-    try:
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise HowHardError('usage source: bounded regular file required')
-        # Nonblocking open plus fstat also closes a regular-file-to-FIFO replacement race.
-        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(descriptor, 'rb') as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                raise HowHardError('usage source: bounded regular file required')
-            if not path.is_file() or handle.seek(0, 2) > MAX_SOURCE or handle.tell() < end:
-                raise HowHardError('usage source: unavailable span or oversized artifact')
-            if start:
-                handle.seek(start - 1)
-                if handle.read(1) != b'\n':
-                    raise HowHardError('usage span: start must be a complete record boundary')
-            handle.seek(start)
-            blob = handle.read(end - start)
-            if len(blob) != end - start:
-                raise HowHardError('usage source: source changed during bounded read')
-    except OSError as exc:
-        raise HowHardError('usage source: read failed; outcome remains independently durable') from exc
-    if not blob.endswith(b'\n'):
-        raise HowHardError('usage span: end must be a complete record boundary')
-    try:
-        events = [json.loads(line) for line in blob.splitlines()]
-    except (ValueError, UnicodeError) as exc:
-        raise HowHardError('usage source: invalid JSON records') from exc
-    if any(not isinstance(e, dict) for e in events):
-        raise HowHardError('usage source: expected event objects')
-    adapter, session = manifest['adapter'], manifest['session_id']
-    text(session, 'usage session_id')
-    if adapter == 'claude-sdk-v1' and manifest['scope'] != 'inclusive':
-        raise HowHardError('Claude SDK result modelUsage is child-inclusive; declare inclusive scope')
-    if adapter == 'claude-sdk-v1' and 'included_sessions' not in manifest:
-        raise HowHardError('Claude inclusive result requires explicit included_sessions (empty only when no children ran)')
-    children = manifest.get('included_sessions', [])
-    if not isinstance(children, list) or any(not isinstance(s, str) or not s or s == session for s in children) or len(set(children)) != len(children):
-        raise HowHardError('usage manifest.included_sessions: distinct child session IDs required')
-    agents = manifest.get('included_agents', [])
-    if not isinstance(agents, list) or any(not isinstance(a, str) or not a for a in agents) or len(set(agents)) != len(agents):
-        raise HowHardError('usage manifest.included_agents: distinct actual Claude agent IDs required')
-    if agents and adapter != 'claude-sdk-v1':
-        raise HowHardError('usage manifest.included_agents: only Claude SDK inclusive results support shared-parent agents')
-    if (children or agents) and manifest['scope'] != 'inclusive':
-        raise HowHardError('usage manifest: child claims require inclusive scope')
-    # Coordinates must identify a single append-only artifact across captures. Without
-    # host binding, cross-source same-session claims are conservatively incompatible.
-    coordinate = manifest.get('coordinate_id', str(path.resolve()) + ':' + adapter)
-    source_session = session + ':agent:' + manifest['agent_id'] if 'agent_id' in manifest else session
-    claims = [{'session_id': source_session, 'start': start, 'end': end, 'coordinate_id': coordinate}] + [{'session_id': s, 'start': 0, 'end': None, 'coordinate_id': '*'} for s in children] + [{'session_id': session + ':agent:' + a, 'start': 0, 'end': None, 'coordinate_id': '*'} for a in agents]
-    result = dict(format=USAGE_FORMAT, execution_id=manifest['execution_id'], status='unavailable',
-                  provenance={k: manifest[k] for k in ('adapter', 'host_version', 'session_id', 'start', 'end', 'scope')}, claims=claims, segments=[])
-    if duration_fields:
-        if derived_seconds is not None or 'seconds' in manifest:
-            result['seconds'] = derived_seconds
-        if 'active_seconds' in manifest:
-            result['active_seconds'] = derived_active
-        if 'queue_wait_seconds' in manifest:
-            result['queue_wait_seconds'] = derived_queue
-    result['provenance']['coordinate_id'] = coordinate
-    if 'agent_id' in manifest:
-        result['provenance']['agent_id'] = manifest['agent_id']
-    result['provenance']['artifact_sha256'] = hashlib.sha256(blob).hexdigest()
-    records, terminal, seen, previous = [], False, {}, None
-    baseline = manifest.get('baseline')
-    if adapter == 'claude-sdk-v1' and baseline is not None:
-        keys(baseline, ['session_id', 'modelUsage'], where='Claude baseline')
-        if baseline['session_id'] != session or not isinstance(baseline['modelUsage'], dict):
-            raise HowHardError('Claude baseline: same-session measured starting totals required')
-        result['provenance']['baseline_sha256'] = hashlib.sha256(json.dumps(baseline, sort_keys=True).encode()).hexdigest()
-    if adapter == 'codex-session-v1' and baseline is not None:
-        if not isinstance(baseline, dict):
-            raise HowHardError('Codex baseline: expected measured cumulative starting usage')
-        _codex(baseline)
-        previous = baseline
-        result['provenance']['baseline_sha256'] = hashlib.sha256(json.dumps(baseline, sort_keys=True).encode()).hexdigest()
-    if adapter == 'agy-print-v1' and baseline is not None:
-        keys(baseline, ['conversation_id', 'usage'], where='Antigravity baseline')
-        if baseline['conversation_id'] != session or not isinstance(baseline['usage'], dict):
-            raise HowHardError('Antigravity baseline: same-conversation measured starting usage required')
-        prior = _agy(baseline['usage'], 'Antigravity baseline.usage') if baseline['usage'] else dict.fromkeys(CATEGORIES, 0)
-        result['provenance']['baseline_sha256'] = hashlib.sha256(json.dumps(baseline, sort_keys=True).encode()).hexdigest()
-    agy_init, agy_results, agy_steps, agy_indices = False, 0, {}, set()
-    codex_seen_gap = False
-    for event in events:
-        if adapter == 'codex-exec-v1':
+class UsageAdapter(abc.ABC):
+    """Pluggable execution-usage parser for a backend artifact format."""
+
+    @property
+    @abc.abstractmethod
+    def name(self) -> str:
+        """Canonical adapter identifier recorded in manifests and envelopes."""
+
+    @property
+    def cost_source(self) -> str | None:
+        """Client cost-estimate provenance label; defaults to ``self.name``."""
+        return None
+
+    @property
+    def supports_shared_parent_agents(self) -> bool:
+        """Whether manifests may declare ``included_agents`` for shared-parent sidechains."""
+        return False
+
+    def validate_manifest(self, manifest) -> None:
+        """Validate adapter-specific manifest invariants before parsing events."""
+
+    def parse_baseline(self, baseline, session):
+        """Validate and normalize an optional starting cumulative baseline.
+
+        Return ``None`` when the adapter ignores baselines; otherwise return
+        adapter-specific state passed to :meth:`parse_events` (which also
+        records ``provenance.baseline_sha256``).
+        """
+        return None
+
+    @abc.abstractmethod
+    def parse_events(self, events, manifest, baseline_state):
+        """Parse bounded JSONL event dicts into ``(records, terminal, has_gap)``.
+
+        Each record is a 6-tuple
+        ``(ident, model, service_tier, counts, client_estimate_usd, reported_tokens)``.
+        """
+
+
+class CodexExecAdapter(UsageAdapter):
+    @property
+    def name(self) -> str:
+        return 'codex-exec-v1'
+
+    def parse_events(self, events, manifest, baseline_state):
+        session, start = manifest['session_id'], manifest['start']
+        records, terminal = [], False
+        for event in events:
             if event.get('type') == 'thread.started' and event.get('thread_id') != session:
                 raise HowHardError('Codex source session identity mismatch')
             if event.get('type') == 'turn.completed':
@@ -449,7 +389,24 @@ def collect(manifest):
                 terminal = True
             elif event.get('type') in ('turn.started', 'turn.failed', 'error'):
                 terminal = False
-        elif adapter == 'codex-session-v1':
+        return records, terminal, False
+
+
+class CodexSessionAdapter(UsageAdapter):
+    @property
+    def name(self) -> str:
+        return 'codex-session-v1'
+
+    def parse_baseline(self, baseline, session):
+        if not isinstance(baseline, dict):
+            raise HowHardError('Codex baseline: expected measured cumulative starting usage')
+        _codex(baseline)
+        return baseline
+
+    def parse_events(self, events, manifest, baseline_state):
+        session, start = manifest['session_id'], manifest['start']
+        records, terminal, seen, previous, seen_gap = [], False, {}, baseline_state, False
+        for event in events:
             p = event.get('payload', {})
             if not isinstance(p, dict):
                 raise HowHardError('Codex transcript: invalid payload object')
@@ -458,7 +415,7 @@ def collect(manifest):
             if event.get('type') == 'event_msg' and p.get('type') == 'token_count':
                 info = p.get('info')
                 if info is None:
-                    codex_seen_gap = True
+                    seen_gap = True
                     continue
                 if not isinstance(info, dict) or not isinstance(info.get('total_token_usage'), dict) or not isinstance(info.get('last_token_usage'), dict):
                     raise HowHardError('Codex transcript: unsupported token_count schema')
@@ -475,9 +432,9 @@ def collect(manifest):
                     for k in ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens'):
                         now, before, last = (_count(d, k, 0) for d in (current, previous if previous is not None else {}, info['last_token_usage']))
                         if None in (now, before, last) or now - before != last:
-                            codex_seen_gap = True
+                            seen_gap = True
                 else:
-                    codex_seen_gap = True  # A resumed span needs its measured cumulative starting point.
+                    seen_gap = True  # A resumed span needs its measured cumulative starting point.
                 previous = current
                 seen[identity] = True
                 stamp = text(event.get('timestamp'), 'Codex token_count timestamp')
@@ -487,7 +444,38 @@ def collect(manifest):
                 terminal = True
             elif event.get('type') == 'event_msg' and p.get('type') in ('task_started', 'turn_aborted'):
                 terminal = False
-        elif adapter == 'claude-sdk-v1':
+        return records, terminal, seen_gap
+
+
+class ClaudeSdkAdapter(UsageAdapter):
+    @property
+    def name(self) -> str:
+        return 'claude-sdk-v1'
+
+    @property
+    def cost_source(self) -> str:
+        return 'claude-client'
+
+    @property
+    def supports_shared_parent_agents(self) -> bool:
+        return True
+
+    def validate_manifest(self, manifest) -> None:
+        if manifest['scope'] != 'inclusive':
+            raise HowHardError('Claude SDK result modelUsage is child-inclusive; declare inclusive scope')
+        if 'included_sessions' not in manifest:
+            raise HowHardError('Claude inclusive result requires explicit included_sessions (empty only when no children ran)')
+
+    def parse_baseline(self, baseline, session):
+        keys(baseline, ['session_id', 'modelUsage'], where='Claude baseline')
+        if baseline['session_id'] != session or not isinstance(baseline['modelUsage'], dict):
+            raise HowHardError('Claude baseline: same-session measured starting totals required')
+        return baseline
+
+    def parse_events(self, events, manifest, baseline_state):
+        session, baseline = manifest['session_id'], baseline_state
+        records, terminal = [], False
+        for event in events:
             if event.get('type') != 'result':
                 continue
             if event.get('session_id') != session:
@@ -549,7 +537,53 @@ def collect(manifest):
             terminal = subtype in ('success', 'error_max_turns', 'error_max_budget_usd')
             if terminal and event.get('is_error', False) != (subtype != 'success'):
                 raise HowHardError('Claude result: contradictory terminal failure metadata')
-        elif adapter == 'agy-print-v1':
+        return records, terminal, False
+
+
+class ClaudeSessionAdapter(UsageAdapter):
+    @property
+    def name(self) -> str:
+        return 'claude-session-v1'
+
+    def parse_events(self, events, manifest, baseline_state):
+        session = manifest['session_id']
+        records, terminal, seen = [], False, {}
+        for event in events:
+            if event.get('type') != 'assistant':
+                continue
+            if event.get('sessionId') != session or event.get('isSidechain', False) != ('agent_id' in manifest) or ('agent_id' in manifest and event.get('agentId') != manifest['agent_id']):
+                raise HowHardError('Claude transcript: session/child scope mismatch')
+            msg = event.get('message')
+            if not isinstance(msg, dict) or not isinstance(msg.get('usage'), dict):
+                raise HowHardError('Claude transcript: unsupported assistant usage schema')
+            ident = text(msg.get('id'), 'Claude message ID')
+            counts = _claude(msg['usage'])
+            normalized = (ident, text(msg.get('model'), 'Claude message model'), msg['usage'].get('service_tier', manifest['service_tier']), counts, None, total(counts))
+            if ident in seen:
+                # Streaming records can revise usage for the same assistant message.
+                records[seen[ident]] = normalized
+            else:
+                seen[ident] = len(records)
+                records.append(normalized)
+            terminal = msg.get('stop_reason') == 'end_turn'
+        return records, terminal, False
+
+
+class AgyPrintAdapter(UsageAdapter):
+    @property
+    def name(self) -> str:
+        return 'agy-print-v1'
+
+    def parse_baseline(self, baseline, session):
+        keys(baseline, ['conversation_id', 'usage'], where='Antigravity baseline')
+        if baseline['conversation_id'] != session or not isinstance(baseline['usage'], dict):
+            raise HowHardError('Antigravity baseline: same-conversation measured starting usage required')
+        return _agy(baseline['usage'], 'Antigravity baseline.usage') if baseline['usage'] else dict.fromkeys(CATEGORIES, 0)
+
+    def parse_events(self, events, manifest, baseline_state):
+        session, start, prior = manifest['session_id'], manifest['start'], baseline_state
+        records, terminal, agy_init, agy_results = [], False, False, 0
+        for event in events:
             kind = event.get('event')
             if not isinstance(kind, str):
                 raise HowHardError('Antigravity stream: event type required')
@@ -576,7 +610,7 @@ def collect(manifest):
                 if turns is not None and (type(turns) is not int or turns < 0):
                     raise HowHardError('Antigravity result.num_turns: expected nonnegative integer')
                 current = _agy(res.get('usage'), 'Antigravity result.usage')
-                if baseline is None:
+                if prior is None:
                     if start != 0 or not agy_init or turns != 1:
                         terminal = False
                         continue  # Cumulative totals from an unverified starting point are not invocation usage.
@@ -586,7 +620,17 @@ def collect(manifest):
                         raise HowHardError('Antigravity cumulative usage reset; split execution at reset')
                 records.append((str(start) + ':result', manifest['model'], manifest['service_tier'], current, None, total(current)))
                 terminal = res.get('status') == 'SUCCESS'
-        elif adapter == 'agy-transcript-v1':
+        return records, terminal, False
+
+
+class AgyTranscriptAdapter(UsageAdapter):
+    @property
+    def name(self) -> str:
+        return 'agy-transcript-v1'
+
+    def parse_events(self, events, manifest, baseline_state):
+        records, terminal, seen, agy_steps, agy_indices = [], False, {}, {}, set()
+        for event in events:
             kind, index = event.get('type'), event.get('step_index')
             if not isinstance(kind, str) or type(index) is not int or index < 0:
                 raise HowHardError('Antigravity transcript: step type and nonnegative step_index required')
@@ -608,31 +652,147 @@ def collect(manifest):
                 records.append(normalized)
             agy_steps[index] = step_status
             terminal = bool(records) and all(v == 'DONE' for v in agy_steps.values())
-        else:
-            if event.get('type') != 'assistant':
-                continue
-            if event.get('sessionId') != session or event.get('isSidechain', False) != ('agent_id' in manifest) or ('agent_id' in manifest and event.get('agentId') != manifest['agent_id']):
-                raise HowHardError('Claude transcript: session/child scope mismatch')
-            msg = event.get('message')
-            if not isinstance(msg, dict) or not isinstance(msg.get('usage'), dict):
-                raise HowHardError('Claude transcript: unsupported assistant usage schema')
-            ident = text(msg.get('id'), 'Claude message ID')
-            normalized = (ident, text(msg.get('model'), 'Claude message model'), msg['usage'].get('service_tier', manifest['service_tier']), _claude(msg['usage']), None, total(_claude(msg['usage'])))
-            if ident in seen:
-                # Streaming records can revise usage for the same assistant message.
-                records[seen[ident]] = normalized
-            else:
-                seen[ident] = len(records)
-                records.append(normalized)
-            terminal = msg.get('stop_reason') == 'end_turn'
-    result['provenance']['completed'] = bool(records) and terminal and manifest['completed'] and not codex_seen_gap
-    complete = bool(records) and terminal and manifest['completed'] and not codex_seen_gap and all(total(r[3]) is not None for r in records)
+        return records, terminal, False
+
+
+_USAGE_ADAPTERS: dict[str, UsageAdapter] = {}
+
+
+def register_usage_adapter(adapter: UsageAdapter) -> None:
+    """Register or replace a :class:`UsageAdapter` by its canonical name."""
+    if not isinstance(adapter, UsageAdapter):
+        raise HowHardError('usage adapter: expected a UsageAdapter instance')
+    name = text(adapter.name, 'usage adapter.name')
+    _USAGE_ADAPTERS[name] = adapter
+
+
+def unregister_usage_adapter(name: str) -> None:
+    """Remove a registered :class:`UsageAdapter` if present."""
+    _USAGE_ADAPTERS.pop(name, None)
+
+
+def get_usage_adapter(name: str) -> UsageAdapter:
+    """Look up a registered :class:`UsageAdapter` by canonical name."""
+    if name not in _USAGE_ADAPTERS:
+        raise HowHardError(f'usage adapter: unsupported adapter {name!r}')
+    return _USAGE_ADAPTERS[name]
+
+
+def registered_usage_adapters() -> tuple[str, ...]:
+    """Return canonical names of all currently registered usage adapters."""
+    return tuple(_USAGE_ADAPTERS)
+
+
+for _builtin_adapter in (
+    CodexExecAdapter(),
+    CodexSessionAdapter(),
+    ClaudeSdkAdapter(),
+    ClaudeSessionAdapter(),
+    AgyPrintAdapter(),
+    AgyTranscriptAdapter(),
+):
+    register_usage_adapter(_builtin_adapter)
+
+
+def collect(manifest):
+    keys(manifest, ['format', 'execution_id', 'host_version', 'adapter', 'source', 'session_id', 'scope', 'start', 'end', 'completed', 'provider', 'model', 'service_tier'],
+         ['included_sessions', 'included_agents', 'rate_card', 'baseline', 'coordinate_id', 'agent_id', 'seconds', 'active_seconds', 'queue_wait_seconds'], where='usage manifest')
+    duration_fields = any(k in manifest for k in ('seconds', 'active_seconds', 'queue_wait_seconds'))
+    if duration_fields:
+        derived_seconds, derived_active, derived_queue = validate_duration_breakdown(
+            manifest.get('seconds'), manifest.get('active_seconds'), manifest.get('queue_wait_seconds'), 'usage manifest'
+        )
+    if manifest['format'] != 'howhard-usage-manifest-v1' or manifest['adapter'] not in _USAGE_ADAPTERS:
+        raise HowHardError('usage manifest: unsupported format/adapter')
+    _host_version(manifest['adapter'], manifest['host_version'], 'usage manifest.host_version')
+    if type(manifest['completed']) is not bool or manifest['scope'] not in ('self', 'inclusive'):
+        raise HowHardError('usage manifest: explicit completion and scope required')
+    for key in ('execution_id', 'provider', 'model', 'session_id'):
+        text(manifest[key], 'usage manifest.' + key)
+    for key in ('agent_id', 'coordinate_id', 'service_tier'):
+        if key in manifest and manifest[key] is not None:
+            text(manifest[key], 'usage manifest.' + key)
+    if ('agent_id' in manifest and manifest['agent_id'] is None) or ('coordinate_id' in manifest and manifest['coordinate_id'] is None):
+        raise HowHardError('usage manifest: agent_id/coordinate_id must be explicit nonempty identities')
+    start, end = manifest['start'], manifest['end']
+    if type(start) is not int or type(end) is not int or start < 0 or end <= start or end - start > MAX_SPAN:
+        raise HowHardError('usage manifest: invalid or oversized byte span')
+    path = Path(text(manifest['source'], 'usage manifest.source'))
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise HowHardError('usage source: bounded regular file required')
+        # Nonblocking open plus fstat also closes a regular-file-to-FIFO replacement race.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise HowHardError('usage source: bounded regular file required')
+            if not path.is_file() or handle.seek(0, 2) > MAX_SOURCE or handle.tell() < end:
+                raise HowHardError('usage source: unavailable span or oversized artifact')
+            if start:
+                handle.seek(start - 1)
+                if handle.read(1) != b'\n':
+                    raise HowHardError('usage span: start must be a complete record boundary')
+            handle.seek(start)
+            blob = handle.read(end - start)
+            if len(blob) != end - start:
+                raise HowHardError('usage source: source changed during bounded read')
+    except OSError as exc:
+        raise HowHardError('usage source: read failed; outcome remains independently durable') from exc
+    if not blob.endswith(b'\n'):
+        raise HowHardError('usage span: end must be a complete record boundary')
+    try:
+        events = [json.loads(line) for line in blob.splitlines()]
+    except (ValueError, UnicodeError) as exc:
+        raise HowHardError('usage source: invalid JSON records') from exc
+    if any(not isinstance(e, dict) for e in events):
+        raise HowHardError('usage source: expected event objects')
+    adapter, session = manifest['adapter'], manifest['session_id']
+    impl = _USAGE_ADAPTERS[adapter]
+    text(session, 'usage session_id')
+    impl.validate_manifest(manifest)
+    children = manifest.get('included_sessions', [])
+    if not isinstance(children, list) or any(not isinstance(s, str) or not s or s == session for s in children) or len(set(children)) != len(children):
+        raise HowHardError('usage manifest.included_sessions: distinct child session IDs required')
+    agents = manifest.get('included_agents', [])
+    if not isinstance(agents, list) or any(not isinstance(a, str) or not a for a in agents) or len(set(agents)) != len(agents):
+        raise HowHardError('usage manifest.included_agents: distinct actual Claude agent IDs required')
+    if agents and not impl.supports_shared_parent_agents:
+        raise HowHardError('usage manifest.included_agents: only Claude SDK inclusive results support shared-parent agents')
+    if (children or agents) and manifest['scope'] != 'inclusive':
+        raise HowHardError('usage manifest: child claims require inclusive scope')
+    # Coordinates must identify a single append-only artifact across captures. Without
+    # host binding, cross-source same-session claims are conservatively incompatible.
+    coordinate = manifest.get('coordinate_id', str(path.resolve()) + ':' + adapter)
+    source_session = session + ':agent:' + manifest['agent_id'] if 'agent_id' in manifest else session
+    claims = [{'session_id': source_session, 'start': start, 'end': end, 'coordinate_id': coordinate}] + [{'session_id': s, 'start': 0, 'end': None, 'coordinate_id': '*'} for s in children] + [{'session_id': session + ':agent:' + a, 'start': 0, 'end': None, 'coordinate_id': '*'} for a in agents]
+    result = dict(format=USAGE_FORMAT, execution_id=manifest['execution_id'], status='unavailable',
+                  provenance={k: manifest[k] for k in ('adapter', 'host_version', 'session_id', 'start', 'end', 'scope')}, claims=claims, segments=[])
+    if duration_fields:
+        if derived_seconds is not None or 'seconds' in manifest:
+            result['seconds'] = derived_seconds
+        if 'active_seconds' in manifest:
+            result['active_seconds'] = derived_active
+        if 'queue_wait_seconds' in manifest:
+            result['queue_wait_seconds'] = derived_queue
+    result['provenance']['coordinate_id'] = coordinate
+    if 'agent_id' in manifest:
+        result['provenance']['agent_id'] = manifest['agent_id']
+    result['provenance']['artifact_sha256'] = hashlib.sha256(blob).hexdigest()
+    baseline = manifest.get('baseline')
+    baseline_state = None
+    if baseline is not None:
+        baseline_state = impl.parse_baseline(baseline, session)
+        if baseline_state is not None:
+            result['provenance']['baseline_sha256'] = hashlib.sha256(json.dumps(baseline, sort_keys=True).encode()).hexdigest()
+    records, terminal, has_gap = impl.parse_events(events, manifest, baseline_state)
+    result['provenance']['completed'] = bool(records) and terminal and manifest['completed'] and not has_gap
+    complete = bool(records) and terminal and manifest['completed'] and not has_gap and all(total(r[3]) is not None for r in records)
     result['status'] = 'complete' if complete else 'partial' if records else 'unavailable'
     for ident, model, tier, counts, estimate, reported in records:
         segment = dict(source_id=source_session + ':' + adapter + ':' + ident, provider=manifest['provider'], model=model,
                        service_tier=tier, tokens=counts, reported_tokens=reported, estimated_cost=None, billed_cost=None)
         if result['provenance']['completed'] and estimate is not None:
-            segment['estimated_cost'] = dict(usd=estimate, source='claude-client', version=manifest['host_version'])
+            segment['estimated_cost'] = dict(usd=estimate, source=impl.cost_source or adapter, version=manifest['host_version'])
         card = manifest.get('rate_card')
         if card is not None:
             rate_card(card)
