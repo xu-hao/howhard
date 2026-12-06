@@ -1637,8 +1637,12 @@ alongside dynamic synthesized `(task, context)` prototype tables (`prototypes`,
 `prototype_members`, `prototype_cells`, `prototype_meta`, `prototype_row_state`).
 Prototype tables maintain reusable representative `(task, context)` clusters, per-cell
 cold-start priors (`prior_json`), and incrementally updated / amendment-replayable
-empirical sufficient statistics (`stats_json`), splitting heterogeneous clusters once at
-least 12 non-`interrupted` member runs diverge semantically or empirically.
+empirical sufficient statistics (`stats_json`), updated on `observe` (including
+amendments, `measurement_corrections` and `attach_usage`), `flush`, and `prepare`, and
+splitting heterogeneous clusters once at least 12 non-`interrupted` member runs diverge
+semantically or empirically. If prototype synchronization hits a transient `HowHardError`
+during `observe` or `flush`, the observation remains durable and `prepare` catches up
+before the next decision.
 A cell's `prior_json` holds the Stage 1 prior, which all hosts share, and under
 `forecasts` one stored Stage 2 forecast per host: its values, every stated range and,
 as `host`, the name of the host whose request produced it (`null` for the unnamed

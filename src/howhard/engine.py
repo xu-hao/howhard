@@ -593,6 +593,7 @@ class Engine:
             raise HowHardError("amends: historical context belongs to the original run")
         row = storage.observe(self.config, task_type, model, effort, outcome, _automatic_context=automatic_context, native=native, **options)
         self.refresh()
+        self._sync_prototypes()
         try:
             self.last_memory_update = semantic.learn(self, row["id"])
         except HowHardError as exc:
@@ -600,6 +601,14 @@ class Engine:
             self.last_memory_update = {"status": "failed", "error": str(exc), "evidence_id": row["id"]}
         self.last_refinement = self._refine("observe")
         return row
+
+    def _sync_prototypes(self):
+        """Keep prototype members and cell tallies current; a failure never drops an observation."""
+        from . import prototypes
+        try:
+            prototypes.sync_observations(self)
+        except HowHardError:
+            pass  # Prepare still syncs before the next decision.
 
     def _refine(self, after):
         """Re-estimate the refined constants when due; a failure is a status, never an error."""
@@ -662,5 +671,6 @@ class Engine:
     def flush(self):
         ids = storage.flush(self.config)
         self.refresh()
+        self._sync_prototypes()
         self.last_refinement = self._refine("flush")
         return ids
