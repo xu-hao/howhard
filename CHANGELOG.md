@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 7.1.2 — 2026-12-06
+
+A patch release: usage collection allows verified current host versions (`codex` `0.174.0`,
+`claude-session-v1` `2.1.337`, `agy` `1.5.25`), and `Engine.observe` / `Engine.flush` keep
+prototype members and cell tallies up to date immediately. Fully compatible with 7.1.0 and
+7.1.1 stores and receipts.
 
 - **Usage collection allows verified current host versions (#191).** Verified live captured
   artifacts and added `codex-exec-v1` `0.174.0`, `codex-session-v1` `0.174.0`,

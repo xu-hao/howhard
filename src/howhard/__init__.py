@@ -1,6 +1,6 @@
 """LLM model and effort selection, with a zero-configuration starting point."""
 
-__version__ = "7.1.1"
+__version__ = "7.1.2"
 
 from .config import load_config
 from .engine import Engine
