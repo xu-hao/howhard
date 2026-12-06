@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 7.2.0 — 2026-12-06
+
+A minor release: execution usage accounting now exposes a pluggable `UsageAdapter` ABC and
+dynamic registry so additional coding-agent backends can register usage adapters without
+modifying `howhard.accounting`, and `host_version` validation rejects leading/trailing
+whitespace cleanly. Fully compatible with 7.1.0–7.1.3 stores and receipts.
 
 - **Pluggable `UsageAdapter` registry for execution usage accounting (#203).** Replaced the
   hardcoded per-adapter `if/elif` dispatch in `howhard.accounting` with a `UsageAdapter`
@@ -10,6 +15,10 @@
   `agy-print-v1`, `agy-transcript-v1`) are registered by default, and custom backends work
   through `collect()`, `validate()`, `duplicates()`, `Engine.attach_usage()`, `summary()`,
   and `UNSUPPORTED_HOSTS` without modifying `howhard.accounting`.
+- **Reject padded `host_version` strings in usage manifests and envelopes (#201).**
+  `howhard.accounting._host_version()` now rejects leading or trailing whitespace consistently
+  with `text()` so whitespace-padded versions cannot bypass `UNSUPPORTED_HOSTS` denylist checks.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.2.0` (#205).
 
 ## 7.1.3 — 2026-12-06
 
