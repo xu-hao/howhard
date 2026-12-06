@@ -253,12 +253,32 @@ def test_agy_transcript_without_generation_is_unavailable(tmp_path):
     assert out["status"] == "unavailable"
 
 
-def test_agy_transcript_refuses_shared_parent_agents_and_unsupported_versions(tmp_path):
+def test_agy_refuses_shared_parent_agents_denylisted_versions_and_unknown_token_fields(tmp_path, monkeypatch):
+    from howhard import accounting
+
     with pytest.raises(HowHardError, match="included_agents"):
         collect(manifest(tmp_path, transcript(planner(1)), adapter="agy-transcript-v1", scope="inclusive",
                          included_agents=["agent"]))
+    # Unlisted future versions with conforming schemas collect cleanly.
+    future_t = collect(manifest(tmp_path, transcript(planner(1)), adapter="agy-transcript-v1", host_version="1.99.0"))
+    assert future_t["status"] == "complete" and future_t["provenance"]["host_version"] == "1.99.0"
+    future_p = collect(manifest(tmp_path, fresh(), adapter="agy-print-v1", host_version="1.99.0"))
+    assert future_p["status"] == "complete" and future_p["provenance"]["host_version"] == "1.99.0"
+
+    # Empty or denylisted versions are refused.
     with pytest.raises(HowHardError, match="host_version"):
-        collect(manifest(tmp_path, transcript(planner(1)), adapter="agy-transcript-v1", host_version="1.5.17"))
+        collect(manifest(tmp_path, transcript(planner(1)), adapter="agy-transcript-v1", host_version=""))
+    monkeypatch.setitem(accounting.UNSUPPORTED_HOSTS, "agy-transcript-v1", ("1.99.0",))
+    with pytest.raises(HowHardError, match="unsupported host/schema"):
+        collect(manifest(tmp_path, transcript(planner(1)), adapter="agy-transcript-v1", host_version="1.99.0"))
+
+    # Unknown token-bearing fields fail loudly on both agy-print-v1 and agy-transcript-v1.
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(manifest(tmp_path, fresh(cache_write_tokens=10),
+                         adapter="agy-print-v1", host_version="1.99.0"))
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(manifest(tmp_path, transcript(planner(1, cache_write_tokens=10)),
+                         adapter="agy-transcript-v1", host_version="1.5.25"))
 
 
 AGY_1_5_25_PRINT = Path(__file__).parent / "fixtures" / "agy-print-1.5.25.jsonl"

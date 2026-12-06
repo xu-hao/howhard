@@ -1282,14 +1282,16 @@ retains a measured inclusive aggregate when category coverage is partial; effect
 `tokens` uses it only when every segment aggregate and the completed boundary are known.
 An interrupted boundary never becomes a complete scalar total. Collector sources
 retain host/schema version, content hash, coordinate and span/source identity, provider,
-model and tier. Supported schemas are Codex `0.166.0` and `0.174.0` for both Codex adapters and
-`0.173.0` for `codex-exec-v1`, Claude sessions
-`2.1.318` and `2.1.337`, Claude SDK artifacts from the verified underlying Claude Code runtime
-`2.1.318`, and Antigravity `1.5.18` and `1.5.25` (`agy-print-v1` for `agy --output-format
-stream-json` and `agy-transcript-v1` for a conversation's
-`.system_generated/logs/transcript.jsonl`); unknown runtime versions are refused. An SDK package version does not
-establish the runtime's cumulative accounting semantics and is not a supported
-`host_version` identity. A manifest's optional `coordinate_id` preserves append-only artifact
+model and tier. Adapters validate artifacts by schema rather than pinning an exact host
+version allowlist: `codex-exec-v1` and `codex-session-v1` for Codex, `claude-session-v1`
+and `claude-sdk-v1` for Claude Code, and `agy-print-v1` (`agy --output-format
+stream-json`) and `agy-transcript-v1` (`.system_generated/logs/transcript.jsonl`) for
+Antigravity. Every manifest still requires a nonempty `host_version` string recorded in
+provenance (for `claude-sdk-v1`, supply the underlying Claude Code runtime version rather
+than an SDK wrapper package version); only versions listed in `UNSUPPORTED_HOSTS` as known
+incompatible are refused by version, while unknown token-bearing fields, incompatible
+reasoning flags, or broken arithmetic/monotonicity/identity invariants are refused loudly.
+A manifest's optional `coordinate_id` preserves append-only artifact
 identity across moves; different coordinate offsets cannot establish disjoint spans
 for one session. Explicit Claude `agent_id` must match the sidechain's `agentId` and
 parent session identity. For child-inclusive SDK results, `included_sessions` contains

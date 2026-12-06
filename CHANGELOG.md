@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Usage adapters validate by schema instead of pinning exact host versions (#197).**
+  Replaced the exact `SUPPORTED_HOSTS` allowlist in `howhard.accounting` with schema-driven
+  validation plus an `UNSUPPORTED_HOSTS` denylist for known-incompatible versions. Routine
+  Codex, Claude Code, and Antigravity upgrades with unchanged usage schemas now collect
+  without requiring a `howhard` release while still recording `host_version` in provenance,
+  and adapters now refuse unknown token-bearing fields (`*token*`), invalid Claude
+  `output_tokens_details` (`thinking_tokens > output_tokens` or unknown token keys), and
+  `codex-session-v1` `last_usage_includes_reasoning: false` loudly.
+
 ## 7.1.2 — 2026-12-06
 
 A patch release: usage collection allows verified current host versions (`codex` `0.174.0`,
