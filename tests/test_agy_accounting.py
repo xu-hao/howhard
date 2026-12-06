@@ -1,5 +1,6 @@
 """Offline Antigravity accounting boundaries; synthetic events mirror the verified 1.5.18 schemas."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -258,3 +259,29 @@ def test_agy_transcript_refuses_shared_parent_agents_and_unsupported_versions(tm
                          included_agents=["agent"]))
     with pytest.raises(HowHardError, match="host_version"):
         collect(manifest(tmp_path, transcript(planner(1)), adapter="agy-transcript-v1", host_version="1.5.17"))
+
+
+AGY_1_5_25_PRINT = Path(__file__).parent / "fixtures" / "agy-print-1.5.25.jsonl"
+AGY_1_5_25_TRANSCRIPT = Path(__file__).parent / "fixtures" / "agy-transcript-1.5.25.jsonl"
+
+
+def test_a_captured_agy_1_5_25_print_stream_collects_complete_usage():
+    session = json.loads(AGY_1_5_25_PRINT.read_text().splitlines()[0])["conversation_id"]
+    envelope = collect({"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "1.5.25",
+                        "adapter": "agy-print-v1", "source": str(AGY_1_5_25_PRINT), "session_id": session,
+                        "scope": "self", "start": 0, "end": AGY_1_5_25_PRINT.stat().st_size, "completed": True,
+                        "provider": "google", "model": "agy/gemini-4-hydrogen-low", "service_tier": None})
+    assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "1.5.25"
+    assert [s["tokens"] for s in envelope["segments"]] == [counts(input=10959, output=16, cache_read=0)]
+    assert envelope["segments"][0]["reported_tokens"] == 10975
+
+
+def test_a_captured_agy_1_5_25_transcript_collects_complete_usage():
+    envelope = collect({"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "1.5.25",
+                        "adapter": "agy-transcript-v1", "source": str(AGY_1_5_25_TRANSCRIPT),
+                        "session_id": "fd552764-3f76-499c-9cae-dc5ee13026d9", "scope": "self", "start": 0,
+                        "end": AGY_1_5_25_TRANSCRIPT.stat().st_size, "completed": True, "provider": "google",
+                        "model": "agy/gemini-4-hydrogen-low", "service_tier": None})
+    assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "1.5.25"
+    assert [s["tokens"] for s in envelope["segments"]] == [counts(input=10959, output=16, cache_read=0)]
+    assert envelope["segments"][0]["reported_tokens"] == 10975

@@ -798,3 +798,52 @@ def test_a_captured_codex_0_173_exec_stream_collects_complete_usage(tmp_path, mo
 def test_a_codex_version_with_no_checked_schema_is_refused(tmp_path):
     with pytest.raises(HowHardError, match="unsupported host/schema"):
         collect(artifact(tmp_path, codex_events(), host_version="0.172.0"))
+
+
+CODEX_0_174_EXEC = Path(__file__).parent / "fixtures" / "codex-exec-0.174.0.jsonl"
+CODEX_0_174_SESSION = Path(__file__).parent / "fixtures" / "codex-session-0.174.0.jsonl"
+CLAUDE_2_1_337_SESSION = Path(__file__).parent / "fixtures" / "claude-session-2.1.337.jsonl"
+
+
+def test_a_captured_codex_0_174_exec_stream_collects_complete_usage(tmp_path, monkeypatch, capsys):
+    from howhard.cli import main
+    monkeypatch.chdir(tmp_path)
+    session = json.loads(CODEX_0_174_EXEC.read_text().splitlines()[0])["thread_id"]
+    manifest = {"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "0.174.0",
+                "adapter": "codex-exec-v1", "source": str(CODEX_0_174_EXEC), "session_id": session, "scope": "self",
+                "start": 0, "end": CODEX_0_174_EXEC.stat().st_size, "completed": True, "provider": "openai",
+                "model": "fixture-model", "service_tier": None}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    assert main(["usage", "collect", "--manifest", str(path)]) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "0.174.0"
+    assert [s["tokens"] for s in envelope["segments"]] == [counts(input=14843 - 11392, output=5, cache_read=11392)]
+    assert envelope["segments"][0]["reported_tokens"] == 14843 + 5
+
+
+def test_a_captured_codex_0_174_session_transcript_collects_complete_usage():
+    session = json.loads(CODEX_0_174_SESSION.read_text().splitlines()[0])["payload"]["id"]
+    envelope = collect({"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "0.174.0",
+                        "adapter": "codex-session-v1", "source": str(CODEX_0_174_SESSION), "session_id": session,
+                        "scope": "self", "start": 0, "end": CODEX_0_174_SESSION.stat().st_size, "completed": True,
+                        "provider": "openai", "model": "fixture-model", "service_tier": None})
+    assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "0.174.0"
+    assert [s["tokens"] for s in envelope["segments"]] == [counts(input=14843 - 11392, output=5, cache_read=11392)]
+    assert envelope["segments"][0]["reported_tokens"] == 14848
+
+
+def test_a_captured_claude_2_1_337_session_transcript_collects_complete_usage(tmp_path):
+    session = json.loads(CLAUDE_2_1_337_SESSION.read_text().splitlines()[0])["sessionId"]
+    envelope = collect({"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "2.1.337",
+                        "adapter": "claude-session-v1", "source": str(CLAUDE_2_1_337_SESSION), "session_id": session,
+                        "scope": "self", "start": 0, "end": CLAUDE_2_1_337_SESSION.stat().st_size, "completed": True,
+                        "provider": "anthropic", "model": "claude-sonnet-5-5", "service_tier": "standard"})
+    assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "2.1.337"
+    assert [s["tokens"] for s in envelope["segments"]] == [
+        counts(input=2, output=373, cache_read=15615, cache_write_1h=22656)
+    ]
+    assert envelope["segments"][0]["service_tier"] == "standard"
+    # claude-sdk-v1 2.1.337 remains refused until a successful 2.1.337 SDK result stream is verified.
+    with pytest.raises(HowHardError, match="unsupported host/schema"):
+        collect(sdk_manifest(tmp_path, host_version="2.1.337"))

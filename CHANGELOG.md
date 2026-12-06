@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Usage collection allows verified current host versions (#191).** Verified live captured
+  artifacts and added `codex-exec-v1` `0.174.0`, `codex-session-v1` `0.174.0`,
+  `claude-session-v1` `2.1.337`, `agy-print-v1` `1.5.25`, and `agy-transcript-v1` `1.5.25`
+  to `SUPPORTED_HOSTS` with regression fixtures. `claude-sdk-v1` stays at `2.1.318` until a
+  successful `2.1.337` stream with populated `modelUsage` is captured and verified.
 - **Prototype members and cell tallies now update on `observe` (#174).** `Engine.observe`
   (including outcome amendments, `measurement_corrections`, and `attach_usage`) and
   `Engine.flush` now synchronize `prototype_members` and `prototype_cells` immediately

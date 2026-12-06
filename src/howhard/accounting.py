@@ -13,8 +13,9 @@ CATEGORIES = ('input', 'output', 'cache_read', 'cache_write', 'cache_write_5m', 
 USAGE_FORMAT = 'howhard-execution-usage-v1'
 RATE_FORMAT = 'howhard-rate-card-v1'
 ADAPTERS = ('codex-exec-v1', 'codex-session-v1', 'claude-sdk-v1', 'claude-session-v1', 'agy-print-v1', 'agy-transcript-v1')
-SUPPORTED_HOSTS = {'codex-exec-v1': ('0.166.0', '0.173.0'), 'codex-session-v1': ('0.166.0',), 'claude-sdk-v1': ('2.1.318',), 'claude-session-v1': ('2.1.318',),
-                   'agy-print-v1': ('1.5.18',), 'agy-transcript-v1': ('1.5.18',)}
+SUPPORTED_HOSTS = {'codex-exec-v1': ('0.166.0', '0.173.0', '0.174.0'), 'codex-session-v1': ('0.166.0', '0.174.0'),
+                   'claude-sdk-v1': ('2.1.318',), 'claude-session-v1': ('2.1.318', '2.1.337'),
+                   'agy-print-v1': ('1.5.18', '1.5.25'), 'agy-transcript-v1': ('1.5.18', '1.5.25')}
 MAX_SOURCE = 32 * 1024 * 1024
 MAX_SPAN = 16 * 1024 * 1024
 
@@ -284,7 +285,7 @@ def _agy_int(value, key, where, *, optional=False):
 
 
 def _agy(u, where):
-    """Antigravity 1.5.18 counts: input excludes cache reads; output includes thinking."""
+    """Antigravity 1.5.18/1.5.25 counts: input excludes cache reads; output includes thinking."""
     if not isinstance(u, dict):
         raise HowHardError(where + ': expected usage object')
     inp, out, read = (_agy_int(u, k, where) for k in ('input_tokens', 'output_tokens', 'cache_read_tokens'))
