@@ -3,6 +3,7 @@
 from copy import deepcopy
 import hashlib
 import json
+import math
 import sqlite3
 
 import numpy as np
@@ -14,6 +15,7 @@ from howhard.cli import main
 from howhard.decisions import load
 from howhard.llm import LLMError
 from howhard.prototypes import synthesize_representative
+from howhard.validation import HowHardError
 from test_execution_accounting import artifact, card, codex_events, counts
 
 
@@ -542,3 +544,126 @@ def test_historical_outcomes_jsonl_backfill_synthesizes_stage_one_and_asks_the_f
     warm = engine.pick("Y", "Repair rollback unit helper recheck", native_candidates=candidates, seed=9)
     assert spy.calls == [] and warm["semantic"]["backend"] == "prototype-materialized"
     assert len(warm["semantic"]["stored_forecasts"]) == 1
+
+
+def test_observe_updates_prototype_members_and_cell_tallies_without_prepare(tmp_path):
+    candidates = [
+        {"model": "fixture-model", "effort": "high", "usd_per_mtok": 0.4},
+        {"model": "fixture/other", "effort": "high", "usd_per_mtok": 1.2},
+    ]
+    engine = Engine(directory=tmp_path, llm=SpyLLM(), retrieval=TopicSimilarityDouble())
+
+    first = engine.pick("task", "Repair rollback", native_candidates=candidates, seed=1)
+    protos, cells, members = _db_prototypes(engine)
+    assert len(protos) == 1 and protos[0]["member_count"] == 0
+    assert members == []
+    cell_before = next(c for c in cells if c["model"] == "fixture-model")
+    prior_before = json.loads(cell_before["prior_json"])
+    assert json.loads(cell_before["stats_json"])["run_count"] == 0
+
+    # Fresh observe updates members and cell tallies immediately, with no prepare/pick call.
+    engine.observe(
+        "task",
+        "fixture-model",
+        "high",
+        "clean",
+        decision=first["decision_id"] if first["chosen"]["model"] == "fixture-model" else None,
+        task_text=None if first["chosen"]["model"] == "fixture-model" else "Repair rollback",
+        tokens=4000,
+        active_seconds=90.0,
+        id="obs-1",
+    )
+    protos, cells, members = _db_prototypes(engine)
+    assert protos[0]["member_count"] == 1
+    assert [(m["prototype_id"], m["evidence_id"]) for m in members] == [(protos[0]["prototype_id"], "obs-1")]
+    cell_obs = next(c for c in cells if c["model"] == "fixture-model")
+    assert json.loads(cell_obs["prior_json"]) == prior_before
+    stats_obs = json.loads(cell_obs["stats_json"])
+    assert stats_obs["run_count"] == 1
+    assert stats_obs["counts"][0] > 0.5 and stats_obs["counts"][1] == 0.0 and stats_obs["counts"][2] == 0.0
+    assert stats_obs["duration_mean_log"] == pytest.approx(math.log(90.0))
+    assert stats_obs["tokens_mean_log"] == pytest.approx(math.log(4000.0))
+
+    # Outcome amendment updates tallies immediately, without prepare/pick.
+    engine.observe("task", "fixture-model", "high", "silent", cause="capability", amends="obs-1", id="obs-1-silent")
+    _, cells, _ = _db_prototypes(engine)
+    stats_silent = json.loads(next(c for c in cells if c["model"] == "fixture-model")["stats_json"])
+    assert stats_silent["run_count"] == 1
+    assert stats_silent["counts"][0] == 0.0 and stats_silent["counts"][2] > 0.5
+
+    # Measurement correction amendment updates tallies immediately, without prepare/pick.
+    engine.observe(
+        "task",
+        "fixture-model",
+        "high",
+        "clean",
+        amends="obs-1-silent",
+        id="obs-1-measure",
+        measurement_corrections={"active_seconds": 180.0, "tokens": 9000},
+    )
+    _, cells, _ = _db_prototypes(engine)
+    stats_measured = json.loads(next(c for c in cells if c["model"] == "fixture-model")["stats_json"])
+    assert stats_measured["counts"][0] > 0.5 and stats_measured["counts"][2] == 0.0
+    assert stats_measured["duration_mean_log"] == pytest.approx(math.log(180.0))
+    assert stats_measured["tokens_mean_log"] == pytest.approx(math.log(9000.0))
+
+    # Usage attachment updates category shares and token totals immediately, without prepare/pick.
+    manifest = artifact(tmp_path, codex_events(), execution_id="obs-1")
+    engine.attach_usage("obs-1", manifest, id="obs-1-usage")
+    _, cells, _ = _db_prototypes(engine)
+    stats_usage = json.loads(next(c for c in cells if c["model"] == "fixture-model")["stats_json"])
+    assert stats_usage["token_shares_w"] > 0.0
+    assert stats_usage["token_usage_shares"] == pytest.approx([0.5, 20.0 / 120.0, 40.0 / 120.0, 0.0, 0.0, 0.0])
+    assert stats_usage["tokens_mean_log"] == pytest.approx(math.log(120.0))
+
+    # Cold store with no prior prepare/pick: interrupted is excluded, then amended to clean attaches immediately.
+    cold_dir = tmp_path / "cold"
+    cold_dir.mkdir()
+    cold_engine = Engine(directory=cold_dir, llm=SpyLLM(), retrieval=TopicSimilarityDouble())
+    cold_engine.observe(
+        "task",
+        "fixture-model",
+        "high",
+        "interrupted",
+        cause="usage_limit",
+        native=True,
+        task_text="Repair rollback",
+        id="int-1",
+    )
+    protos_int, cells_int, members_int = _db_prototypes(cold_engine)
+    assert protos_int == [] and cells_int == [] and members_int == []
+
+    cold_engine.observe("task", "fixture-model", "high", "clean", amends="int-1", id="int-1-clean")
+    protos_cold, cells_cold, members_cold = _db_prototypes(cold_engine)
+    assert len(protos_cold) == 1 and protos_cold[0]["member_count"] == 1
+    assert [m["evidence_id"] for m in members_cold] == ["int-1"]
+    assert json.loads(cells_cold[0]["stats_json"])["run_count"] == 1
+
+
+def test_observe_keeps_observation_durable_when_prototype_sync_fails(tmp_path, monkeypatch):
+    engine = Engine(directory=tmp_path, llm=SpyLLM(), retrieval=TopicSimilarityDouble())
+    monkeypatch.setattr(
+        "howhard.prototypes.sync_observations",
+        lambda _engine: (_ for _ in ()).throw(HowHardError("transient prototype lock")),
+    )
+    row = engine.observe(
+        "task",
+        "fixture-model",
+        "high",
+        "clean",
+        native=True,
+        task_text="Repair rollback",
+        tokens=2500,
+        active_seconds=60.0,
+        id="durable-1",
+    )
+    assert row["id"] == "durable-1"
+    assert engine.evidence("durable-1")["outcome"] == "clean"
+
+    monkeypatch.undo()
+    candidates = [{"model": "fixture-model", "effort": "high", "usd_per_mtok": 0.4}]
+    engine.pick("task", "Repair rollback", native_candidates=candidates, seed=1)
+    protos, cells, members = _db_prototypes(engine)
+    assert len(protos) == 1 and protos[0]["member_count"] == 1
+    assert [m["evidence_id"] for m in members] == ["durable-1"]
+    assert json.loads(cells[0]["stats_json"])["run_count"] == 1

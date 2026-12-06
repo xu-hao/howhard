@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Prototype members and cell tallies now update on `observe` (#174).** `Engine.observe`
+  (including outcome amendments, `measurement_corrections`, and `attach_usage`) and
+  `Engine.flush` now synchronize `prototype_members` and `prototype_cells` immediately
+  instead of waiting until the next `Engine.prepare`. Transient synchronization errors
+  during `observe` or `flush` leave the observation durable and `prepare` catches up
+  before the next decision.
+
 ## 7.1.1 — 2026-12-05
 
 A patch release: routing and refinement cache compact per-receipt facts in
