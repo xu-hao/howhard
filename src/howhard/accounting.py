@@ -13,9 +13,12 @@ CATEGORIES = ('input', 'output', 'cache_read', 'cache_write', 'cache_write_5m', 
 USAGE_FORMAT = 'howhard-execution-usage-v1'
 RATE_FORMAT = 'howhard-rate-card-v1'
 ADAPTERS = ('codex-exec-v1', 'codex-session-v1', 'claude-sdk-v1', 'claude-session-v1', 'agy-print-v1', 'agy-transcript-v1')
-SUPPORTED_HOSTS = {'codex-exec-v1': ('0.166.0', '0.173.0', '0.174.0'), 'codex-session-v1': ('0.166.0', '0.174.0'),
-                   'claude-sdk-v1': ('2.1.318',), 'claude-session-v1': ('2.1.318', '2.1.337'),
-                   'agy-print-v1': ('1.5.18', '1.5.25'), 'agy-transcript-v1': ('1.5.18', '1.5.25')}
+# Denylist for (adapter, host_version) pairs known to have incompatible usage semantics.
+UNSUPPORTED_HOSTS = {adapter: () for adapter in ADAPTERS}
+CODEX_TOKEN_KEYS = frozenset({'input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'total_tokens'})
+CLAUDE_SESSION_TOKEN_KEYS = frozenset({'input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens_details'})
+CLAUDE_SDK_TOKEN_KEYS = frozenset({'inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'maxOutputTokens'})
+AGY_TOKEN_KEYS = frozenset({'input_tokens', 'output_tokens', 'cache_read_tokens', 'thinking_tokens', 'total_tokens'})
 MAX_SOURCE = 32 * 1024 * 1024
 MAX_SPAN = 16 * 1024 * 1024
 
@@ -129,8 +132,7 @@ def validate(value):
     keys(p, ['adapter', 'host_version', 'artifact_sha256', 'session_id', 'start', 'end', 'scope', 'coordinate_id'], ['baseline_sha256', 'agent_id', 'completed'], where='usage provenance')
     if p['adapter'] not in ADAPTERS or p['scope'] not in ('self', 'inclusive'):
         raise HowHardError('usage provenance: unsupported adapter or scope')
-    if p['host_version'] not in SUPPORTED_HOSTS[p['adapter']]:
-        raise HowHardError('usage provenance.host_version: unsupported host/schema combination')
+    _host_version(p['adapter'], p['host_version'], 'usage provenance.host_version')
     if 'agent_id' in p:
         text(p['agent_id'], 'usage provenance.agent_id')
     if 'baseline_sha256' in p and (not isinstance(p['baseline_sha256'], str) or len(p['baseline_sha256']) != 64 or any(c not in '0123456789abcdef' for c in p['baseline_sha256'])):
@@ -231,6 +233,22 @@ def duplicates(rows):
         owners.append((usage, row['id']))
 
 
+def _host_version(adapter, value, where):
+    if not isinstance(value, str) or not value.strip():
+        raise HowHardError(where + ': expected a non-empty string')
+    if value in UNSUPPORTED_HOSTS[adapter]:
+        raise HowHardError(where + ': unsupported host/schema combination')
+    return value
+
+
+def _check_token_keys(u, allowed, where):
+    if not isinstance(u, dict):
+        raise HowHardError(where + ': expected usage object')
+    unknown = sorted(k for k in u if 'token' in k.lower() and k not in allowed)
+    if unknown:
+        raise HowHardError(f"{where}: unsupported token field(s) {', '.join(unknown)}")
+
+
 def _count(value, key, default=None):
     if not isinstance(value, dict):
         raise HowHardError('source usage: expected object')
@@ -241,6 +259,7 @@ def _count(value, key, default=None):
 
 
 def _codex(u):
+    _check_token_keys(u, CODEX_TOKEN_KEYS, 'Codex usage')
     inp, cached, out = (_count(u, k) for k in ('input_tokens', 'cached_input_tokens', 'output_tokens'))
     writes = _count(u, 'cache_write_input_tokens', 0)
     if inp is not None and cached is not None and ((cached + writes if writes is not None else cached) > inp):
@@ -261,8 +280,15 @@ def _codex_total(u):
 
 
 def _claude(u, *, sdk=False):
+    _check_token_keys(u, CLAUDE_SDK_TOKEN_KEYS if sdk else CLAUDE_SESSION_TOKEN_KEYS, 'Claude usage')
     names = ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens') if sdk else ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
     inp, out, read, write = (_count(u, k) for k in names)
+    if not sdk and u.get('output_tokens_details') is not None:
+        details = u['output_tokens_details']
+        _check_token_keys(details, frozenset({'thinking_tokens'}), 'Claude output_tokens_details')
+        thinking = _count(details, 'thinking_tokens')
+        if out is not None and thinking is not None and thinking > out:
+            raise HowHardError('Claude thinking_tokens exceed inclusive output_tokens')
     ttl = u.get('cache_creation')
     if ttl is not None:
         keys(ttl, ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'], where='Claude cache creation')
@@ -285,9 +311,8 @@ def _agy_int(value, key, where, *, optional=False):
 
 
 def _agy(u, where):
-    """Antigravity 1.5.18/1.5.25 counts: input excludes cache reads; output includes thinking."""
-    if not isinstance(u, dict):
-        raise HowHardError(where + ': expected usage object')
+    """Antigravity counts: input excludes cache reads; output includes thinking."""
+    _check_token_keys(u, AGY_TOKEN_KEYS, where)
     inp, out, read = (_agy_int(u, k, where) for k in ('input_tokens', 'output_tokens', 'cache_read_tokens'))
     thinking = _agy_int(u, 'thinking_tokens', where, optional=True) or 0
     if thinking > out:
@@ -315,8 +340,7 @@ def collect(manifest):
         )
     if manifest['format'] != 'howhard-usage-manifest-v1' or manifest['adapter'] not in ADAPTERS:
         raise HowHardError('usage manifest: unsupported format/adapter')
-    if manifest['host_version'] not in SUPPORTED_HOSTS[manifest['adapter']]:
-        raise HowHardError('usage manifest.host_version: unsupported host/schema combination')
+    _host_version(manifest['adapter'], manifest['host_version'], 'usage manifest.host_version')
     if type(manifest['completed']) is not bool or manifest['scope'] not in ('self', 'inclusive'):
         raise HowHardError('usage manifest: explicit completion and scope required')
     for key in ('execution_id', 'provider', 'model', 'session_id'):
@@ -438,7 +462,10 @@ def collect(manifest):
                     continue
                 if not isinstance(info, dict) or not isinstance(info.get('total_token_usage'), dict) or not isinstance(info.get('last_token_usage'), dict):
                     raise HowHardError('Codex transcript: unsupported token_count schema')
+                if info.get('last_usage_includes_reasoning') is False:
+                    raise HowHardError('Codex transcript: last_usage_includes_reasoning=false is unsupported')
                 current = info['total_token_usage']
+                _check_token_keys(current, CODEX_TOKEN_KEYS, 'Codex usage')
                 identity = json.dumps(current, sort_keys=True)
                 if identity in seen:
                     continue

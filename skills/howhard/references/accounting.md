@@ -24,13 +24,15 @@ identity emitted by the invocation, and the completed source byte range. A faile
 is not a completed invocation. Preserve the original artifact on failure and never run a
 second task merely to manufacture usage for the first.
 
-Supported source schemas are `0.166.0` and `0.174.0` for both Codex adapters and `0.173.0` for
-`codex-exec-v1`, `2.1.318` and `2.1.337` for Claude sessions, the verified underlying Claude Code
-runtime `2.1.318` for the SDK adapter, and `1.5.18` and `1.5.25` for both Antigravity adapters. An SDK package version does not prove the runtime's
-cumulative accounting behavior; do not supply an SDK package version as `host_version`.
-Verify the actual underlying Claude Code runtime even when the SDK package version
-differs. Set `host_version` to the exact supported runtime identity; another version is refused,
-not silently parsed. A successful command alone does not prove supported telemetry.
+Adapters validate source artifacts by schema rather than pinning an exact host version
+allowlist: `codex-exec-v1` and `codex-session-v1` for Codex, `claude-session-v1` and
+`claude-sdk-v1` for Claude Code, and `agy-print-v1` and `agy-transcript-v1` for
+Antigravity. Record the concrete underlying runtime version in `host_version` for
+provenance (for `claude-sdk-v1`, supply the underlying Claude Code runtime version rather
+than an SDK wrapper package version). Only versions known to be incompatible are refused
+by version; unknown token-bearing fields, incompatible reasoning flags, or violated
+arithmetic/identity invariants fail loudly instead of silently dropping counts. A
+successful command alone does not prove supported telemetry.
 
 For `claude-sdk-v1`, also capture the session's cumulative `modelUsage` immediately
 before the invocation. Supply `baseline: {"session_id": "EXACT_EMITTED_SESSION_ID",

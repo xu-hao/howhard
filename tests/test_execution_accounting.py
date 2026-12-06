@@ -414,9 +414,19 @@ def test_candidate_refuses_blended_and_category_prices_together(tmp_path):
             "model": "fixture-model", "effort": "high", "rate_card": card(), "usd_per_mtok": 1}])
 
 
-def test_unsupported_host_schema_is_refused_instead_of_guessed(tmp_path):
-    with pytest.raises(HowHardError, match="version|schema"):
-        collect(artifact(tmp_path, codex_events(), host_version="codex-future-unknown"))
+def test_unlisted_host_version_is_accepted_while_empty_or_denylisted_version_is_refused(tmp_path, monkeypatch):
+    from howhard import accounting
+
+    result = collect(artifact(tmp_path, codex_events(), host_version="0.999.0"))
+    assert result["status"] == "complete" and result["provenance"]["host_version"] == "0.999.0"
+    for bad in ("", "   ", None):
+        with pytest.raises(HowHardError, match="host_version"):
+            collect(artifact(tmp_path, codex_events(), host_version=bad))
+    monkeypatch.setitem(accounting.UNSUPPORTED_HOSTS, "codex-exec-v1", ("0.999.0",))
+    with pytest.raises(HowHardError, match="unsupported host/schema"):
+        collect(artifact(tmp_path, codex_events(), host_version="0.999.0"))
+    with pytest.raises(HowHardError, match="unsupported host/schema"):
+        validate(result)
 
 
 def test_empty_or_only_unsupported_events_leave_usage_unavailable(tmp_path):
@@ -760,17 +770,16 @@ def test_sdk_model_client_cost_supported_without_aggregate_or_with_rounding(tmp_
     assert rounded["segments"][0]["estimated_cost"]["usd"] == .12
 
 
-@pytest.mark.parametrize("host_version,supported", [("0.3.239", False), ("2.1.318", True)])
-def test_sdk_requires_verified_underlying_claude_runtime_not_package_version(tmp_path, host_version, supported):
-    manifest = sdk_manifest(tmp_path, host_version=host_version)
-    if not supported:
-        with pytest.raises(HowHardError, match="host_version|runtime|schema|version"):
-            collect(manifest)
-        return
-    usage = collect(manifest)
+@pytest.mark.parametrize("host_version", ["2.1.318", "2.1.337", "2.9.0"])
+def test_sdk_accepts_conforming_runtime_versions_and_records_provenance(tmp_path, host_version):
+    usage = collect(sdk_manifest(tmp_path, host_version=host_version))
     assert usage["status"] == "complete"
-    assert usage["provenance"]["host_version"] == "2.1.318"
-    assert usage["segments"][0]["estimated_cost"]["usd"] == .12
+    assert usage["provenance"]["host_version"] == host_version
+    assert usage["segments"][0]["estimated_cost"] == {
+        "usd": .12,
+        "source": "claude-client",
+        "version": host_version,
+    }
 
 
 CODEX_0_173 = Path(__file__).parent / "fixtures" / "codex-exec-0.173.0.jsonl"
@@ -795,9 +804,57 @@ def test_a_captured_codex_0_173_exec_stream_collects_complete_usage(tmp_path, mo
     assert envelope["segments"][0]["reported_tokens"] == 18629 + 5
 
 
-def test_a_codex_version_with_no_checked_schema_is_refused(tmp_path):
-    with pytest.raises(HowHardError, match="unsupported host/schema"):
-        collect(artifact(tmp_path, codex_events(), host_version="0.172.0"))
+def test_unknown_token_fields_and_incompatible_reasoning_flag_fail_loudly(tmp_path):
+    # Codex exec: unknown token field fails loudly; unlisted version with valid fields succeeds.
+    assert collect(artifact(tmp_path, codex_events(), host_version="0.199.0"))["status"] == "complete"
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(artifact(tmp_path, codex_events(audio_input_tokens=10), host_version="0.199.0"))
+
+    # Codex session: unknown token field or last_usage_includes_reasoning=false fails loudly.
+    session_base = [
+        {"timestamp": "2026-12-06T00:00:00Z", "type": "session_meta", "payload": {"id": "session"}},
+        {"timestamp": "2026-12-06T00:00:01Z", "type": "event_msg", "payload": {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": {**codex_usage(), "total_tokens": 120},
+                "last_token_usage": {**codex_usage(), "total_tokens": 120},
+                "last_usage_includes_reasoning": False,
+            },
+        }},
+        {"timestamp": "2026-12-06T00:00:02Z", "type": "event_msg", "payload": {"type": "task_complete"}},
+    ]
+    with pytest.raises(HowHardError, match="last_usage_includes_reasoning"):
+        collect(artifact(tmp_path, session_base, adapter="codex-session-v1", host_version="0.199.0"))
+
+    session_unknown_tok = deepcopy(session_base)
+    session_unknown_tok[1]["payload"]["info"]["last_usage_includes_reasoning"] = True
+    session_unknown_tok[1]["payload"]["info"]["total_token_usage"]["audio_tokens"] = 5
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(artifact(tmp_path, session_unknown_tok, adapter="codex-session-v1", host_version="0.199.0"))
+
+    # Claude SDK: non-token metadata & maxOutputTokens allowed; unknown token field refused.
+    sdk_ok = sdk_event(modelUsage={"fixture-model": sdk_model(
+        webSearchRequests=1, contextWindow=200000, maxOutputTokens=64000)})
+    assert collect(sdk_manifest(tmp_path, sdk_ok, host_version="2.9.0"))["status"] == "complete"
+    sdk_bad = sdk_event(modelUsage={"fixture-model": sdk_model(reasoningTokens=12)})
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(sdk_manifest(tmp_path, sdk_bad, host_version="2.9.0"))
+
+    # Claude session: unknown token field, unknown output_tokens_details token key, or thinking > output refused.
+    msg_bad_field = claude_message()
+    msg_bad_field["message"]["usage"]["audio_tokens"] = 3
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(artifact(tmp_path, [msg_bad_field], adapter="claude-session-v1", host_version="2.9.0"))
+
+    msg_bad_detail_key = claude_message()
+    msg_bad_detail_key["message"]["usage"]["output_tokens_details"] = {"audio_tokens": 3}
+    with pytest.raises(HowHardError, match="unsupported token field"):
+        collect(artifact(tmp_path, [msg_bad_detail_key], adapter="claude-session-v1", host_version="2.9.0"))
+
+    msg_bad_thinking = claude_message()
+    msg_bad_thinking["message"]["usage"]["output_tokens_details"] = {"thinking_tokens": 25}
+    with pytest.raises(HowHardError, match="thinking_tokens"):
+        collect(artifact(tmp_path, [msg_bad_thinking], adapter="claude-session-v1", host_version="2.9.0"))
 
 
 CODEX_0_174_EXEC = Path(__file__).parent / "fixtures" / "codex-exec-0.174.0.jsonl"
@@ -844,6 +901,7 @@ def test_a_captured_claude_2_1_337_session_transcript_collects_complete_usage(tm
         counts(input=2, output=373, cache_read=15615, cache_write_1h=22656)
     ]
     assert envelope["segments"][0]["service_tier"] == "standard"
-    # claude-sdk-v1 2.1.337 remains refused until a successful 2.1.337 SDK result stream is verified.
-    with pytest.raises(HowHardError, match="unsupported host/schema"):
-        collect(sdk_manifest(tmp_path, host_version="2.1.337"))
+    # A valid 2.1.337 SDK stream collects cleanly; empty modelUsage or contradictory error metadata still fails.
+    assert collect(sdk_manifest(tmp_path, host_version="2.1.337"))["status"] == "complete"
+    with pytest.raises(HowHardError, match="modelUsage"):
+        collect(sdk_manifest(tmp_path, sdk_event(is_error=True, modelUsage={}), host_version="2.1.337"))
