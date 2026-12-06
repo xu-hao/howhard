@@ -106,3 +106,20 @@ print(json.dumps({{"findings": [], "components": {{"skills": 2}}}}))
             "skills/attribute-failure/SKILL.md"} <= set(payload)
     # The payload is the host's own: contributor rules and the portable manifest stay out.
     assert not {"AGENTS.md", "plugin.json"} & set(payload)
+
+
+def test_verify_wheel_reads_version_from_checkout_not_installed_metadata(tmp_path):
+    import importlib.util
+
+    script = ROOT / "scripts/verify-wheel.py"
+    source_text = script.read_text(encoding="utf-8")
+    assert "importlib.metadata" not in source_text
+    spec = importlib.util.spec_from_file_location("howhard_verify_wheel", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    fake_pkg = tmp_path / "src/howhard"
+    fake_pkg.mkdir(parents=True)
+    (fake_pkg / "__init__.py").write_text('__version__ = "99.88.77"\n', encoding="utf-8")
+    assert module.read_checkout_version(tmp_path) == "99.88.77"
+    assert module.read_checkout_version(ROOT) == __import__("howhard").__version__
