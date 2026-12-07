@@ -10,11 +10,12 @@ available to this host. No project adapter or statistical configuration is requi
 | Claude Code | Native plugin: `/howhard:howhard`; standalone skill: `/howhard` | Inspect the actual agent/subagent controls and resolved identity when reported. Provider names or CLI defaults do not prove which cell ran. |
 | Antigravity (`agy`) | `/howhard` or request it by name | Its documented custom-subagent model values include inherit/flash/pro, with no effort field in that frontmatter table. Inspect the current surface; do not invent a concrete model ID or effort parameter for it. |
 
-Supply only cells with known native model and explicit effort/control identities to
+Supply only cells with known native model and explicit effort/control identities (or
+`"effort": null` for fixed-effort models that expose no reasoning-effort control) to
 howhard's `--candidates` input. The backend preserves exact values; it does not translate
 provider IDs or map ultra to max. Bounded effort identifiers containing letters, digits,
 underscores and hyphens are categorical controls, with no assumed ordering for newly
-introduced values. Null/no-effort and `model_default` are not native inventory controls.
+introduced values. `model_default` is never a native inventory control.
 If a host cannot expose the model and effort/control values needed for a concrete
 inventory, report the limitation instead of selecting a falsely labeled cell.
 

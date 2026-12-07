@@ -30,7 +30,7 @@ import math
 from .accounting import CATEGORIES, usage_by_kind
 from .evidence import OUTCOMES, age_factor, ticket_shares
 from .storage import effective_active_seconds
-from .validation import HowHardError, keys, number, text
+from .validation import HowHardError, effort as validate_effort, keys, number, text
 
 RATES = ("loud", "silent")
 AMOUNTS = ("seconds", "tokens", *CATEGORIES)
@@ -389,7 +389,7 @@ def validate(block, panels, experts, pairs, policy, *, where="decision.semantic.
     seen = set()
     for cell in block["cells"]:
         keys(cell, ["family", "effort", "values"], where=f"{where}.cell")
-        pair = text(cell["family"], f"{where}.cell.family"), text(cell["effort"], f"{where}.cell.effort")
+        pair = text(cell["family"], f"{where}.cell.family"), validate_effort(cell["effort"], f"{where}.cell.effort")
         if pair not in pairs or pair in seen:
             raise HowHardError(f"{where}.cells: unknown or duplicate forecast cell")
         seen.add(pair)

@@ -4,7 +4,7 @@ from copy import deepcopy
 import hashlib
 import json
 
-from .validation import HowHardError, keys, name, number, text
+from .validation import HowHardError, effort as validate_effort, effort_sort_key, keys, name, number, text
 
 FORMAT = "howhard-native-v1"
 
@@ -24,11 +24,12 @@ def validate(candidates, *, labels=True):
         raise HowHardError("candidates: expected at least one native model/effort cell")
     result, seen = [], set()
     for cell in candidates:
-        keys(cell, ["model", "effort"], ["usd_per_mtok", "rate_card", "cost_per_credit", "credit_budget",
-                                        *(["agent"] if labels else [])], "native candidate")
+        keys(cell, ["model"], ["effort", "usd_per_mtok", "rate_card", "cost_per_credit", "credit_budget",
+                               *(["agent"] if labels else [])], "native candidate")
         model = text(cell["model"], "candidate.model")
-        effort = text(cell["effort"], "candidate.effort", label=True)
-        if len(model) > 256 or any(ord(c) < 32 for c in model) or len(effort) > 64 or effort == "model_default":
+        effort = validate_effort(cell.get("effort"), "candidate.effort", label=True)
+        if (len(model) > 256 or any(ord(c) < 32 for c in model)
+                or (effort is not None and (len(effort) > 64 or effort == "model_default"))):
             raise HowHardError("candidates: supply actual bounded model and effort/control identities, not model_default")
         pair = model, effort
         if pair in seen:
@@ -64,7 +65,7 @@ def validate(candidates, *, labels=True):
         bases = {"estimate:" + c["rate_card"]["basis"] if "rate_card" in c else "legacy-unspecified" for c, ok in zip(result, priced) if ok}
         if not all(priced) or len(bases) != 1:
             raise HowHardError("candidates: credit_budget requires uniform pricing across all candidates")
-    return sorted(result, key=lambda c: (c["model"], c["effort"]))
+    return sorted(result, key=lambda c: (c["model"], effort_sort_key(c["effort"])))
 
 
 def read(config):
@@ -159,7 +160,7 @@ def plan(config, candidates):
         efforts = updated.setdefault(model, {"efforts": []})["efforts"]
         if effort not in efforts:
             efforts.append(effort)
-            efforts.sort()
+            efforts.sort(key=effort_sort_key)
     return models, updated
 
 

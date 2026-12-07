@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Accept `null` effort for fixed-effort models (#211).** Native candidate cells, configured
+  TOML inventories (by omitting `effort`), configured `[models.<id>]` entries (by omitting
+  `efforts`), `native-models.json`, decision receipts, receipt-facts extraction, prototype SQLite
+  cells, structured LLM forecast schemas, and JSONL observations now accept `effort = null`
+  (`None`) natively alongside string effort levels instead of requiring callers to fabricate a
+  placeholder effort string. `howhard observe` accepts the 3-argument form
+  `howhard observe TASK_TYPE MODEL OUTCOME` for `null`-effort observations, and human-readable
+  CLI tables render `null` effort as `—`.
+
 ## 7.2.1 — 2026-12-06
 
 A patch release: `scripts/verify-wheel.py` now reads the expected package version directly

@@ -32,7 +32,7 @@ from .context import (
 )
 from .validation import HowHardError
 
-EXTRACTION = 1
+EXTRACTION = 2
 TABLE = "receipt_facts"
 SCORED_FORMATS = (DECISION_FORMAT, LEGACY_DECISION_V10, LEGACY_DECISION_V9, LEGACY_DECISION_V8, LEGACY_DECISION_V7)
 BELIEF_PANEL_FIELDS = ("clean", "loud", "silent", "tokens", "seconds")
@@ -221,7 +221,7 @@ def _validate_scoring(scoring, *, is_v11):
         if not isinstance(item, dict) or set(item) != SCORING_CANDIDATE_KEYS:
             raise ValueError("malformed receipt_facts scoring candidate")
         if not (isinstance(item["id"], str) and isinstance(item["family"], str)
-                and isinstance(item["effort"], str)
+                and (item["effort"] is None or isinstance(item["effort"], str))
                 and (item["agent"] is None or isinstance(item["agent"], str))
                 and item["outcome"] in ("clean", "loud", "silent")
                 and (item["active_seconds"] is None or _is_number(item["active_seconds"]))
@@ -252,14 +252,17 @@ def _decode(text):
     _validate_scoring(scoring, is_v11=is_v11)
     chosen_meta = check["chosen"]
     if not (isinstance(chosen_meta, dict)
-            and all(isinstance(chosen_meta.get(k), str) for k in ("model", "family", "effort"))
+            and isinstance(chosen_meta.get("model"), str)
+            and isinstance(chosen_meta.get("family"), str)
+            and (chosen_meta.get("effort") is None or isinstance(chosen_meta.get("effort"), str))
             and isinstance(check.get("project"), str)
             and isinstance(check.get("project_identity"), str)
             and isinstance(check.get("risk_class"), str)):
         raise ValueError("malformed receipt_facts check")
     cells = []
     for pair in value["cells"]:
-        if not (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str)):
+        if not (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+                and (pair[1] is None or isinstance(pair[1], str))):
             raise ValueError("malformed receipt_facts cells")
         cells.append((pair[0], pair[1]))
     if not (type(forecast.get("named")) is bool and forecast["named"] is is_v11 and "host" in forecast
@@ -272,12 +275,14 @@ def _decode(text):
     agents = {}
     for entry in forecast["agents"]:
         if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
-                and isinstance(entry[1], str) and (entry[2] is None or isinstance(entry[2], str))):
+                and (entry[1] is None or isinstance(entry[1], str))
+                and (entry[2] is None or isinstance(entry[2], str))):
             raise ValueError("malformed receipt_facts agents")
         agents[entry[0], entry[1]] = entry[2]
     guesses = {}
     for entry in forecast["guesses"]:
-        if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str) and isinstance(entry[1], str)):
+        if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
+                and (entry[1] is None or isinstance(entry[1], str))):
             raise ValueError("malformed receipt_facts guesses")
         guesses[entry[0], entry[1]] = _unpack_guess(entry[2])
     if not (isinstance(beliefs.get("task_type"), str) and isinstance(beliefs.get("cell"), list)

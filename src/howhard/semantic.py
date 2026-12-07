@@ -14,7 +14,7 @@ from .context import DECISION_FORMAT, IGNORED, LEGACY_DECISION_V7, LEGACY_DECISI
 from .llm import LLMError, SETTINGS
 from .files import atomic_write
 from .storage import effective_active_seconds
-from .validation import HowHardError, keys, number, text
+from .validation import HowHardError, effort as validate_effort, effort_sort_key, keys, number, text
 
 FORMAT = SETTINGS["format"]
 PROMPT_VERSION = SETTINGS["prompt_version"]
@@ -230,7 +230,7 @@ def request(engine, prepared):
                "beliefs": state, "evidence": evidence,
                "retrieval": [{"request": {"tool": "experience.search", "query": task_text(result["task_type"], result["context"])}, "result": retrieved["trace"]}],
                "tools": ["memory.search", "memory.read", "evidence.search", "evidence.read", "project.read"],
-               "contract": {"forecasts": "One row for EVERY supplied cell: family, effort, clean, loud, silent, tokens, seconds, plus optional loud_ci/silent_ci/seconds_ci/token_usage_ci (see credible_intervals). Probabilities sum to 1; usage estimates are nonnegative; seconds is expected active execution duration excluding external queue wait. category-v1 cells also REQUIRE token_usage with disjoint input/output/cache_read/cache_write/cache_write_5m/cache_write_1h summing to tokens; total-v1 accepts the scalar tokens forecast.",
+               "contract": {"forecasts": "One row for EVERY supplied cell: family, effort (null when the model has no selectable reasoning effort), clean, loud, silent, tokens, seconds, plus optional loud_ci/silent_ci/seconds_ci/token_usage_ci (see credible_intervals). Probabilities sum to 1; usage estimates are nonnegative; seconds is expected active execution duration excluding external queue wait. category-v1 cells also REQUIRE token_usage with disjoint input/output/cache_read/cache_write/cache_write_5m/cache_write_1h summing to tokens; total-v1 accepts the scalar tokens forecast.",
                             "credible_intervals": INTERVAL_CONTRACT,
                             "memory_forecasts": "Array of {id, version, forecasts}: predictions conditional on each relevant supplied/read ACTIVE memory. execution: IDs are read-only observed runs; their original outcomes are evidence for related tasks, not counterfactual results. Interrupted runs (such as usage_limit, provider_error, host_error or cancelled) are operational interruptions, not model task failures. Infer model AND reasoning effort jointly. Broader/narrower tasks can transfer imperfectly. Rows may override a subset of baseline forecasts. No invented memories or unrun outcomes.",
                             "reason": "Brief explanation grounded in task/project semantics and actual evidence.",
@@ -289,7 +289,7 @@ def baseline_request(payload):
         clean["cost_policy"] = deepcopy(payload["cost_policy"])
     source_cells = payload.get("unseen_cells", payload["cells"])
     clean.update(phase="baseline", cells=[{k: c[k] for k in ("family", "effort", "model", "forecast_format") if k in c} for c in source_cells],
-                 contract="Return {forecasts: [{family,effort,clean,loud,silent,tokens,seconds,loud_ci?,silent_ci?,seconds_ci?,token_usage_ci?}], reason: string}. Forecast EVERY supplied cell; probabilities sum to 1; seconds is expected active execution duration excluding external queue wait. category-v1 cells require token_usage with disjoint input/output/cache_read/cache_write/cache_write_5m/cache_write_1h summing to tokens; total-v1 accepts scalar tokens. " + INTERVAL_CONTRACT + " No memory, evidence or retrieval is available in this independent call.")
+                 contract="Return {forecasts: [{family,effort,clean,loud,silent,tokens,seconds,loud_ci?,silent_ci?,seconds_ci?,token_usage_ci?}], reason: string}. Forecast EVERY supplied cell (preserve effort verbatim, including null for fixed-effort models); probabilities sum to 1; seconds is expected active execution duration excluding external queue wait. category-v1 cells require token_usage with disjoint input/output/cache_read/cache_write/cache_write_5m/cache_write_1h summing to tokens; total-v1 accepts scalar tokens. " + INTERVAL_CONTRACT + " No memory, evidence or retrieval is available in this independent call.")
     return clean
 
 
@@ -308,7 +308,7 @@ def validate_panel(panel, allowed, *, complete=True, intervals=True, ranges=True
         keys(row, FIELDS, ["token_usage", *(INTERVAL_FIELDS if intervals else ()), *(RANGE_FIELDS if ranges else ())],
              where="LLM forecast")
         text(row["family"], "forecast.family")
-        text(row["effort"], "forecast.effort")
+        validate_effort(row["effort"], "forecast.effort")
         pair = row["family"], row["effort"]
         if pair not in allowed or pair in seen:
             raise LLMError(f"LLM forecasts: unknown or duplicate cell {pair}")
@@ -662,7 +662,7 @@ def duration_observations(candidates, pairs):
     """
     from . import evidence
     result = []
-    for pair in sorted(pairs):
+    for pair in sorted(pairs, key=lambda p: (p[0], effort_sort_key(p[1]))):
         own = [(item, evidence.weight(item, 1.)) for item in candidates["candidates"]
                if (item["family"], item["effort"]) == pair]
         shares = evidence.ticket_shares([(item["ticket"], value) for item, value in own])
@@ -751,7 +751,7 @@ def augment(engine, prepared, response, payload, snapshot, usage, *, candidates,
         row["expected_attempts"] = averaged["expected_attempts"]
         row["J"] = averaged["J"]
         row["admissible"] = row["tier"] == "trusted"
-    result["cells"].sort(key=lambda row: (row["session_cost_usd"] if row["session_cost_usd"] is not None else float("inf"), row["family"], row["effort"]))
+    result["cells"].sort(key=lambda row: (row["session_cost_usd"] if row["session_cost_usd"] is not None else float("inf"), row["family"], effort_sort_key(row["effort"])))
     result["semantic"] = {"format": FORMAT, "prompt_version": SETTINGS["prompt_version"], "backend": usage["backend"],
                           "memory_revision": snapshot["revision"], "memories": deepcopy(snapshot["memories"]),
                           "worlds": worlds, "stored_forecasts": reused, "exposures": exposures, "beliefs": state,
@@ -851,7 +851,7 @@ def validate_receipt(state, *, decision_format=DECISION_FORMAT, selection=None, 
         keys(row, FIELDS, ["token_usage", *(() if legacy else INTERVAL_FIELDS), *(RANGE_FIELDS if ranges else ())],
              where="decision.semantic.forecast")
         text(row["family"], "forecast.family")
-        text(row["effort"], "forecast.effort")
+        validate_effort(row["effort"], "forecast.effort")
         allowed.add((row["family"], row["effort"]))
     if not isinstance(state["memories"], list):
         raise HowHardError("decision.semantic.memories: expected array")
@@ -879,7 +879,8 @@ def validate_receipt(state, *, decision_format=DECISION_FORMAT, selection=None, 
         if key not in memory_keys or key not in state["worlds"] or not isinstance(pairs, list):
             raise HowHardError("decision.semantic.exposures: unknown memory or invalid cells")
         for pair in pairs:
-            if not isinstance(pair, list) or len(pair) != 2 or any(not isinstance(v, str) for v in pair) or tuple(pair) not in allowed:
+            if (not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str)
+                    or (pair[1] is not None and not isinstance(pair[1], str)) or tuple(pair) not in allowed):
                 raise HowHardError("decision.semantic.exposures: unknown cell")
     belief = state["beliefs"]
     keys(belief, ["revision", "kind", "unscored_runs", "experts"], where="decision.semantic.beliefs")
@@ -921,8 +922,9 @@ def validate_receipt(state, *, decision_format=DECISION_FORMAT, selection=None, 
             raise HowHardError("decision.semantic.duration_observations: invalid array")
         for obs in duration_obs:
             keys(obs, ["id", "family", "effort", "active_seconds", "score", "similarity", "weight"], where="decision.semantic.duration_observation")
-            for field in ("id", "family", "effort"):
+            for field in ("id", "family"):
                 text(obs[field], "duration_observation." + field)
+            validate_effort(obs["effort"], "duration_observation.effort")
             number(obs["active_seconds"], "duration_observation.active_seconds", nonnegative=True)
             number(obs["score"], "duration_observation.score")
             for field in ("similarity", "weight"):
@@ -934,8 +936,9 @@ def validate_receipt(state, *, decision_format=DECISION_FORMAT, selection=None, 
         counts, seen_ids = {}, set()
         for obs in outcome_obs:
             keys(obs, ["id", "family", "effort", "outcome", "score", "similarity", "age", "weight"], where="decision.semantic.outcome_observation")
-            for field in ("id", "family", "effort"):
+            for field in ("id", "family"):
                 text(obs[field], "outcome_observation." + field)
+            validate_effort(obs["effort"], "outcome_observation.effort")
             if obs["outcome"] not in OUTCOMES or type(obs["age"]) is not int or obs["age"] < 0:
                 raise HowHardError("decision.semantic.outcome_observation: invalid outcome or age")
             number(obs["score"], "outcome_observation.score")
@@ -978,7 +981,7 @@ def validate_receipt(state, *, decision_format=DECISION_FORMAT, selection=None, 
             if not isinstance(row, dict) or not {"family", "effort", "active_time", "token_beliefs"} <= row.keys():
                 raise HowHardError("decision.selection: every cell needs family, effort, active_time and token_beliefs")
             pair = row["family"], row["effort"]
-            if not all(isinstance(part, str) for part in pair) or pair not in allowed:
+            if not isinstance(pair[0], str) or (pair[1] is not None and not isinstance(pair[1], str)) or pair not in allowed:
                 raise HowHardError("decision.selection: unknown forecasted cell")
             native = row.get("model"), row["effort"]
             if not isinstance(native[0], str) or native not in labels:

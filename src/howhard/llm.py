@@ -83,7 +83,7 @@ class ClaudeCLI:
         self.last_usage = {}
 
     def complete(self, request):
-        forecast = {"type": "object", "properties": {**{k: {"type": "string"} for k in ("family", "effort")},
+        forecast = {"type": "object", "properties": {"family": {"type": "string"}, "effort": {"type": ["string", "null"]},
                      **{k: {"type": "number", "minimum": 0, "maximum": 1} for k in ("clean", "loud", "silent")},
                      **{k: {"type": "number", "minimum": 0} for k in ("tokens", "seconds")}},
                     "required": ["family", "effort", "clean", "loud", "silent", "tokens", "seconds"], "additionalProperties": False}

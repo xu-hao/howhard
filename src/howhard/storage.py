@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import secrets
 
-from .validation import HowHardError, keys, number, text
+from .validation import HowHardError, effort as validate_effort, keys, number, text
 from .context import FORMAT as CONTEXT_FORMAT, capture_project, validate_row_context
 
 ROW_KEYS = ("id", "date", "ticket", "task_type", "risk_class", "model", "effort",
@@ -101,8 +101,9 @@ def validate_row(row, config, where):
     validate_row_context(row, where)
     if "decision_id" in row:
         text(row["decision_id"], f"{where}.decision_id")
-    for key in ("id", "task_type", "risk_class", "model", "effort", "outcome"):
+    for key in ("id", "task_type", "risk_class", "model", "outcome"):
         text(row[key], f"{where}.{key}")
+    validate_effort(row["effort"], f"{where}.effort")
     text(row["task_type"], f"{where}.task_type", label=True)
     try:
         if not isinstance(row["date"], str) or date.fromisoformat(row["date"]).isoformat() != row["date"]:

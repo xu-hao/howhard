@@ -54,7 +54,7 @@ def parser():
         if name == "observe":
             command.add_argument("--native", action="store_true", help="admit a known actual native model/control for raw feedback without a decision")
             command.add_argument("model", nargs="?", help="model ID, or outcome when the first argument is a decision ID")
-            command.add_argument("effort", nargs="?", help="exact registered effort/control identity")
+            command.add_argument("effort", nargs="?", help="exact registered effort/control identity (omit for null-effort models)")
             command.add_argument("outcome", nargs="?", choices=OBSERVATION_OUTCOMES)
             command.add_argument("--decision", metavar="ID_OR_PATH", help="use the original task text and project snapshot")
             command.add_argument("--cause", choices=ALL_CAUSES)
@@ -134,11 +134,14 @@ def render(result):
         lines.append("Worker monetary cost is unknown for at least one candidate and omitted uniformly from comparison; J includes risk and time only.")
     if result.get("host") is not None:
         lines.append(f"Host: {result['host']}")
+    def effort_display(value):
+        return "—" if value is None else value
+
     if "chosen" in result:
         chosen = result["chosen"]
         label = next((c.get("agent") for c in result["native_candidates"]
                       if (c["model"], c["effort"]) == (chosen["model"], chosen["effort"])), None)
-        lines.append(f"{chosen['model']} ({chosen['family']}) effort={chosen['effort']} seed={result['seed']}"
+        lines.append(f"{chosen['model']} ({chosen['family']}) effort={effort_display(chosen['effort'])} seed={result['seed']}"
                      + (f" agent={label}" if label is not None else ""))
         row = next(c for c in result["cells"] if (c["model"], c["effort"]) == (chosen["model"], chosen["effort"]))
         lines.append(f"Chosen cell: {row['tier']} (chance of meeting the accepted-result silent limit {row['pi']:.3f})")
@@ -149,7 +152,7 @@ def render(result):
     lines.append(f"Task: {result['task_type']}  Risk: {result['risk_class']}  Constants: {json.dumps(result['constants'], sort_keys=True)}")
     lines.append("family/effort  P_clean  P_loud [95%]  P_silent  P_silent accepted [95%]  session_cost_usd (cost)  needed_credit_usd (credit)  credit_p80_usd (80% credit)  time h  J* USD  sampled J*  tier (pi; accepted-risk quantile)")
     for row in result["cells"]:
-        fields = [f"{row['family']}/{row['effort']}"]
+        fields = [f"{row['family']}/{effort_display(row['effort'])}"]
         for name in ("P_clean", "P_loud", "P_silent", "P_silent_accepted"):
             # Only the loud rate and the accepted-defect share have a belief, so only they have a range.
             p = row[name]
@@ -162,7 +165,7 @@ def render(result):
                        f"{row['tier']} ({row['pi']:.3f}; {row['admission_risk']:.3f})"))
         lines.append("  ".join(fields))
     for reason in result.get("why", []):
-        lines.append(f"Why {reason['family']}/{reason['effort']} lost: {reason['message']}")
+        lines.append(f"Why {reason['family']}/{effort_display(reason['effort'])} lost: {reason['message']}")
     return "\n".join(lines)
 
 
@@ -286,12 +289,16 @@ def main(argv=None):
                 options["measurement_corrections"] = read_json(args.measurement_corrections)
             if args.effort is None and args.outcome is None:
                 if args.model not in OBSERVATION_OUTCOMES or args.decision is not None or context_options:
-                    raise HowHardError("observe: expected DECISION_ID OUTCOME, or TASK_TYPE MODEL EFFORT OUTCOME")
+                    raise HowHardError("observe: expected DECISION_ID OUTCOME, TASK_TYPE MODEL OUTCOME, or TASK_TYPE MODEL EFFORT OUTCOME")
                 observed = engine.observe_decision(args.task_type, args.model, native=args.native, **options)
+            elif args.model is not None and args.effort is not None and args.outcome is None:
+                if args.effort not in OBSERVATION_OUTCOMES:
+                    raise HowHardError("observe: expected DECISION_ID OUTCOME, TASK_TYPE MODEL OUTCOME, or TASK_TYPE MODEL EFFORT OUTCOME")
+                observed = engine.observe(args.task_type, args.model, None, args.effort, decision=args.decision, native=args.native, **context_options, **options)
             elif args.model is not None and args.effort is not None and args.outcome is not None:
                 observed = engine.observe(args.task_type, args.model, args.effort, args.outcome, decision=args.decision, native=args.native, **context_options, **options)
             else:
-                raise HowHardError("observe: expected DECISION_ID OUTCOME, or TASK_TYPE MODEL EFFORT OUTCOME")
+                raise HowHardError("observe: expected DECISION_ID OUTCOME, TASK_TYPE MODEL OUTCOME, or TASK_TYPE MODEL EFFORT OUTCOME")
             result = {"observed": observed, "memory_update": engine.last_memory_update,
                       "refinement": engine.last_refinement}
         elif args.command == "flush":
