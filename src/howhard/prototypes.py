@@ -13,7 +13,17 @@ from .accounting import CATEGORIES, total as token_total
 from .context import DECISION_FORMAT, PROJECT_FORMAT, digest, project_description
 from .llm import SETTINGS
 from .storage import effective_active_seconds, locked
-from .validation import HowHardError
+from .validation import HowHardError, effort_sort_key
+
+
+def _db_effort(value):
+    """Store ``None`` effort as ``""`` in SQLite ``TEXT NOT NULL`` primary-key columns."""
+    return "" if value is None else value
+
+
+def _py_effort(value):
+    """Decode SQLite ``""`` sentinel back to ``None`` effort."""
+    return None if value == "" else value
 
 OUTCOMES = ("clean", "loud", "silent")
 # What a stored Stage 2 forecast keeps: its values and every stated range. Its host is kept beside it.
@@ -209,7 +219,8 @@ def _load_cells(db, prototype_ids):
         list(prototype_ids),
     ).fetchall()
     result = {pid: {} for pid in prototype_ids}
-    for pid, model, family, effort, prior_raw, stats_raw in rows:
+    for pid, model, family, raw_effort, prior_raw, stats_raw in rows:
+        effort = _py_effort(raw_effort)
         result.setdefault(pid, {})[(model, effort)] = {
             "model": model,
             "family": family,
@@ -513,7 +524,7 @@ def _recompute_prototype(db, proto_id, rows_by_id, row_order, config, hosts=None
         "SELECT model, family, effort, prior_json FROM prototype_cells WHERE prototype_id=?",
         (proto_id,),
     ).fetchall()
-    priors = {(m, e): (f, json.loads(p) if p is not None else None) for m, f, e, p in existing_cells}
+    priors = {(m, _py_effort(e)): (f, json.loads(p) if p is not None else None) for m, f, e, p in existing_cells}
 
     ordered_members = sorted(
         ((eid, float(w)) for eid, w in members if eid in rows_by_id),
@@ -537,7 +548,7 @@ def _recompute_prototype(db, proto_id, rows_by_id, row_order, config, hosts=None
     now = datetime.now(timezone.utc).isoformat()
     all_pairs = set(priors) | set(cell_stats)
     db.execute("DELETE FROM prototype_cells WHERE prototype_id=?", (proto_id,))
-    for pair in sorted(all_pairs):
+    for pair in sorted(all_pairs, key=lambda p: (p[0], effort_sort_key(p[1]))):
         model, effort = pair
         family = cell_families[pair]
         prior_obj = priors.get(pair, (None, None))[1]
@@ -550,7 +561,7 @@ def _recompute_prototype(db, proto_id, rows_by_id, row_order, config, hosts=None
                 proto_id,
                 model,
                 family,
-                effort,
+                _db_effort(effort),
                 json.dumps(prior_obj, sort_keys=True, separators=(",", ":")) if prior_obj is not None else None,
                 json.dumps(st, sort_keys=True, separators=(",", ":")),
                 now,
@@ -737,7 +748,7 @@ def _apply_split(db, parent, children_plan, rows_by_id, row_order, config, hosts
                         cid,
                         model,
                         entry["family"],
-                        effort,
+                        _db_effort(effort),
                         json.dumps(entry["prior"], sort_keys=True, separators=(",", ":")),
                         json.dumps(empty_stats(), sort_keys=True, separators=(",", ":")),
                         now,
@@ -973,7 +984,7 @@ def sync_observations(engine):
                                     pid,
                                     pair[0],
                                     cell_fams[pair],
-                                    pair[1],
+                                    _db_effort(pair[1]),
                                     None,
                                     json.dumps(st, sort_keys=True, separators=(",", ":")),
                                     now_ts,
@@ -1087,7 +1098,7 @@ def sync_observations(engine):
                             existing_cell = db.execute(
                                 "SELECT prior_json, stats_json FROM prototype_cells "
                                 "WHERE prototype_id=? AND model=? AND effort=?",
-                                (pid, pair[0], pair[1]),
+                                (pid, pair[0], _db_effort(pair[1])),
                             ).fetchone()
                             if existing_cell is not None:
                                 prior_obj = (
@@ -1106,7 +1117,7 @@ def sync_observations(engine):
                                     pid,
                                     pair[0],
                                     r["family"],
-                                    pair[1],
+                                    _db_effort(pair[1]),
                                     json.dumps(prior_obj, sort_keys=True, separators=(",", ":"))
                                     if prior_obj is not None
                                     else None,
@@ -1323,7 +1334,7 @@ def record_stage1_baseline(engine, bundle, baseline_filter):
                     row = db.execute(
                         "SELECT prior_json, stats_json FROM prototype_cells "
                         "WHERE prototype_id=? AND model=? AND effort=?",
-                        (pid, cell["model"], cell["effort"]),
+                        (pid, cell["model"], _db_effort(cell["effort"])),
                     ).fetchone()
                     prior_obj = json.loads(row[0]) if row and row[0] is not None else {}
                     stats_obj = json.loads(row[1]) if row else empty_stats()
@@ -1338,7 +1349,7 @@ def record_stage1_baseline(engine, bundle, baseline_filter):
                             pid,
                             cell["model"],
                             cell["family"],
-                            cell["effort"],
+                            _db_effort(cell["effort"]),
                             json.dumps(prior_obj, sort_keys=True, separators=(",", ":")),
                             json.dumps(stats_obj, sort_keys=True, separators=(",", ":")),
                             now,
@@ -1369,7 +1380,10 @@ def stored_forecasts(config, *, task_type=None):
         db.close()
     result = []
     for proto in prototypes:
-        for (model, effort), entry in sorted(cells.get(proto["prototype_id"], {}).items()):
+        for (model, effort), entry in sorted(
+            cells.get(proto["prototype_id"], {}).items(),
+            key=lambda it: (it[0][0], effort_sort_key(it[0][1])),
+        ):
             kept = entry["forecasts"]
             for host in sorted(kept, key=lambda name: (name is not None, name or "")):
                 result.append({"prototype_id": proto["prototype_id"], "task_type": proto["task_type"],
@@ -1532,7 +1546,9 @@ def validate_reuse(entries, panel, host):
     for entry in entries:
         keys(entry, ["family", "effort", "sources", "merged"], where=where)
         pair = entry["family"], entry["effort"]
-        if not all(isinstance(part, str) for part in pair) or pair not in panel or pair in seen:
+        if (not isinstance(pair[0], str)
+                or (pair[1] is not None and not isinstance(pair[1], str))
+                or pair not in panel or pair in seen):
             raise HowHardError(f"{where}: unknown or duplicate forecasted cell")
         seen.add(pair)
         sources = entry["sources"]
@@ -1635,7 +1651,9 @@ def prepare_stage2(engine, bundle):
         reused[cell["family"], cell["effort"]] = {"family": cell["family"], "effort": cell["effort"],
                                                   "sources": sources, "merged": merged}
 
-    proto_state["reused_forecasts"] = [reused[pair] for pair in sorted(reused)]
+    proto_state["reused_forecasts"] = [
+        reused[pair] for pair in sorted(reused, key=lambda p: (p[0], effort_sort_key(p[1])))
+    ]
     if not unseen_cells and covered_rows:
         payload["no_memory_forecasts"] = covered_rows
         payload["contract"]["forecasts"] = (
@@ -1689,7 +1707,7 @@ def record_stage2_baseline(engine, bundle, new_rows):
                     existing = db.execute(
                         "SELECT prior_json, stats_json FROM prototype_cells "
                         "WHERE prototype_id=? AND model=? AND effort=?",
-                        (pid, cell["model"], cell["effort"]),
+                        (pid, cell["model"], _db_effort(cell["effort"])),
                     ).fetchone()
                     prior_obj = json.loads(existing[0]) if existing and existing[0] is not None else {}
                     stats_obj = json.loads(existing[1]) if existing else empty_stats()
@@ -1700,7 +1718,7 @@ def record_stage2_baseline(engine, bundle, new_rows):
                             pid,
                             cell["model"],
                             cell["family"],
-                            cell["effort"],
+                            _db_effort(cell["effort"]),
                             json.dumps(prior_obj, sort_keys=True, separators=(",", ":")),
                             json.dumps(stats_obj, sort_keys=True, separators=(",", ":")),
                             now,

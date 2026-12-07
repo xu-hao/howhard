@@ -59,8 +59,7 @@ the forecast, corrected from the record of the same host on other tasks.
 The caller supplies any nonempty number of distinct actual cells through `--candidates FILE` or Python
 `native_candidates`. External routers can explicitly select a saved list from
 `howhard.toml` with `--inventory NAME` or Python `inventory="NAME"` instead. Neither
-option is implicit, and the two sources cannot be combined. An empty list is refused. Each has `model`,
-`effort` and optional `agent`, `usd_per_mtok` or `rate_card`, `cost_per_credit`, and `credit_budget`. External routers can use stable
+option is implicit, and the two sources cannot be combined. An empty list is refused. Each has `model`, optional `effort` (`null` or omitted in TOML for fixed-effort models without a selectable effort control), and optional `agent`, `usd_per_mtok` or `rate_card`, `cost_per_credit`, and `credit_budget`. External routers can use stable
 provider-qualified model IDs; execution and provider access belong to the caller.
 See {ref}`inventory configuration <external-router-inventories>`.
 
@@ -87,7 +86,7 @@ the agent labels decide which agents the reserved forecast slots count as missin
 {ref}`reserved forecast slots <reserved-slots>`). `report` lists both under `routing`.
 Runs whose receipt stores no name (receipts older than v11 and runs with no decision)
 can be named once with an {ref}`import <imported-names>`.
-No-effort, null and `model_default` controls are refused. Unknown identities receive distinct
+`model_default` controls are refused; `effort: null` (or omitting `effort` in TOML inventories) represents a fixed-effort model with no selectable reasoning-effort control. Unknown identities receive distinct
 opaque family labels for protocol bookkeeping, without model assumptions or effects.
 Configured identities retain their declared labels and evidence weights. Historical
 identity metadata does not activate candidates in a later request.
@@ -1381,7 +1380,7 @@ Every JSONL row requires these base keys:
 | `task_type` | Known task name; zero-config also accepts new names as standard |
 | `risk_class` | Recorded risk class |
 | `model` | Concrete id from the registry |
-| `effort` | Exact registered effort/control identity |
+| `effort` | Exact registered effort/control identity, or `null` for fixed-effort models |
 | `observed_at` | ISO timestamp with timezone |
 | `outcome` | `clean`, `loud`, `silent` or `interrupted` |
 | `cause` | Null for `clean`; `depth`, `capability` or `unrecorded` for `loud`/`silent`; `usage_limit`, `provider_error`, `host_error`, `cancelled` or `unrecorded` for `interrupted` |

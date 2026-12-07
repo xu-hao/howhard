@@ -5,7 +5,7 @@
 Run from the current project directory with the installed howhard backend visible.
 Use the host's own tools/settings to discover actual model and effort/control IDs.
 Write their cells to a temporary `host-candidates.json` file outside project source.
-Each object has `model` and `effort`; optional `usd_per_mtok` is a blended raw public API
+Each object has `model` and `effort` (`null` for fixed-effort models without selectable effort); optional `usd_per_mtok` is a blended raw public API
 list-price quota credit rate. Alternatively supply an explicit category `rate_card` and
 category forecasts using [portable accounting](accounting.md). Optional `cost_per_credit`
 converts forecast credit to actual session money cost and defaults to `1.0`. When remaining
@@ -21,8 +21,8 @@ when the ID also exists in howhard's shipped registry. Do not fabricate an examp
 inventory, prices, family labels, weights or statistical settings.
 
 The input accepts any nonempty number of distinct cells, with no count cap. Model IDs are preserved exactly (bounded to 256
-characters); effort/control IDs use 1–64 letters, digits, underscores or hyphens.
-`model_default` and missing/no-effort controls are refused for native selection.
+characters); effort/control IDs are `null` for fixed-effort models or 1–64 letters, digits, underscores or hyphens.
+`model_default` and empty-string efforts are refused for native selection.
 The entire inventory is validated before admission. Unknown model identities get
 separate identity labels automatically. The backend persists only historical
 identity/effort metadata in its own store; active cells and prices belong to the request.
@@ -254,6 +254,8 @@ without creating a retrospective forecast:
 
 ```sh
 howhard observe TASK ACTUAL_MODEL ACTUAL_EFFORT OUTCOME --native --id EXECUTION_ID --text-file /tmp/original-task.txt --project-context /tmp/original-context.json --note 'Requested and actual execution differed; describe verified identities here' --json
+# For fixed-effort models (`effort: null`), omit ACTUAL_EFFORT (3-argument form):
+howhard observe TASK ACTUAL_MODEL OUTCOME --native --id EXECUTION_ID --text-file /tmp/original-task.txt --project-context /tmp/original-context.json --note 'Requested and actual execution differed; describe verified identities here' --json
 ```
 
 The task text and complete project snapshot come from the original decision's `context`,
@@ -279,6 +281,8 @@ howhard observe TASK MODEL EFFORT loud --amends EXECUTION_ID --id CORRECTION_ID 
 howhard observe TASK MODEL EFFORT clean --amends CORRECTION_ID --id NEXT_CORRECTION_ID --note 'Actual reason for revised judgment' --json
 howhard memory learn-context NEXT_CORRECTION_ID --json
 ```
+
+For fixed-effort models (`effort: null`), omit `EFFORT` in the amendment command (`howhard observe TASK MODEL OUTCOME --amends ...`).
 
 For erroneous measured usage, append an amendment with the intended current outcome
 and cause, plus `--measurement-corrections /tmp/measurement-corrections.json`. The host

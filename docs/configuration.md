@@ -170,11 +170,13 @@ weight = 1.0
 ```
 
 An explicit mapping labels the model's protocol cells and supplies its evidence weight;
-it does not inherit learned family effects. Omitted evidence weight means 1.0. Unknown
+it does not inherit learned family effects. Omitted `efforts` defaults to `[None]` for
+fixed-effort models without selectable reasoning effort, and omitted `weight` means 1.0. Unknown
 native identities need no configuration and receive distinct opaque identity labels.
 Every `pick`, `summary` and `context` request uses an explicit inventory through
 `--candidates FILE` (Python: `native_candidates`) or an explicitly selected saved list
-with `--inventory NAME` (Python: `inventory`). Registry entries do not activate candidates. Supply raw list-price quota credit rates as
+with `--inventory NAME` (Python: `inventory`); omitting `effort` on an inventory table entry
+means `effort = null`. Registry entries do not activate candidates. Supply raw list-price quota credit rates as
 optional `usd_per_mtok` or `rate_card`, an optional `cost_per_credit`, and optional remaining quota windows as
 `credit_budget = { available_credit_usd = 1.25, session_5h_remaining_credit_usd = 1.25, weekly_7d_remaining_credit_usd = 4.50 }`, in that inventory;
 unknown prices remain omitted/null. Family selection flags, model default efforts,

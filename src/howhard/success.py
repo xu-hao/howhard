@@ -15,7 +15,7 @@ import numpy as np
 
 from .context import DECISION_FORMAT, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10
 from .llm import SETTINGS
-from .validation import HowHardError, keys, number
+from .validation import HowHardError, effort_sort_key, keys, number
 
 DEFAULTS = {"uncertainty_multiplier": 1., "admission_quantile": .8, "trial_probability": .2,
             "all_excluded_factor": .5, "half_life_days": 14., "comparison_cap": 256,
@@ -825,7 +825,7 @@ def eligible_cells(pool, spreads, constants, policy):
     Only a risk class ``explore_within`` additionally caps the gap at that fraction of
     ``|J(c*)|``. ``spreads`` maps ``(family, effort)`` to ``cost_sd``.
     """
-    best = min(pool, key=lambda row: (row["J"], row["family"], row["effort"]))
+    best = min(pool, key=lambda row: (row["J"], row["family"], effort_sort_key(row["effort"])))
     fraction = constants.get("explore_within")
     best_sd = spreads[best["family"], best["effort"]]
     def band(row):
@@ -836,7 +836,7 @@ def eligible_cells(pool, spreads, constants, policy):
 
 def drawn_cell(eligible):
     """The eligible cell with the lowest sampled cost; ties go to the lower ``J``, then family and effort."""
-    return min(eligible, key=lambda row: (row["sampled_J"], row["J"], row["family"], row["effort"]))
+    return min(eligible, key=lambda row: (row["sampled_J"], row["J"], row["family"], effort_sort_key(row["effort"])))
 
 
 def same_number(actual, expected, tolerance=1e-10):

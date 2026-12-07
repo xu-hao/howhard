@@ -184,7 +184,10 @@ def test_git_worktrees_share_store_capture_current_tree_and_isolate_repositories
                 git(repo, "worktree", "remove", "--force", str(tree))
 
 
-@pytest.mark.parametrize("candidate", [native(effort=None), native(effort="model_default"), native(usd_per_mtok=-1)])
+@pytest.mark.parametrize(
+    "candidate",
+    [native(effort=""), native(effort="bad effort"), native(effort=123), native(effort="model_default"), native(usd_per_mtok=-1)],
+)
 def test_invalid_native_inventory_does_not_register_or_observe(tmp_path, candidate):
     engine = Engine(directory=tmp_path)
     with pytest.raises(HowHardError):
@@ -225,7 +228,7 @@ def test_unclaimed_foreign_memory_database_is_not_adopted(tmp_path):
 def test_invalid_cli_inventory_does_not_create_state(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(json.dumps([native(), native("host-b", effort=None)]))
+    inventory.write_text(json.dumps([native(), native("host-b", effort="model_default")]))
     assert main(["context", "task", "--candidates", str(inventory), "--json"]) == 2
     assert "effort" in capsys.readouterr().err
     assert not (tmp_path / ".howhard").exists()

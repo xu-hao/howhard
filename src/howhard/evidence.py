@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 import math
 
 from .storage import effective_active_seconds
-from .validation import HowHardError, keys, name, number, text
+from .validation import HowHardError, effort as validate_effort, keys, name, number, text
 
 OUTCOMES = ("clean", "loud", "silent")
 CANDIDATE_FIELDS = ("id", "family", "effort", "agent", "outcome", "active_seconds", "tokens", "token_usage", "ticket",
@@ -156,8 +156,9 @@ def validate(state, *, where="decision.semantic.evidence_candidates"):
     seen = set()
     for item in candidates:
         keys(item, CANDIDATE_FIELDS, where=f"{where}.candidate")
-        for field in ("id", "family", "effort"):
+        for field in ("id", "family"):
             text(item[field], f"{where}.candidate.{field}")
+        validate_effort(item["effort"], f"{where}.candidate.effort")
         if item["id"] in seen or item["outcome"] not in OUTCOMES:
             raise HowHardError(f"{where}.candidate: duplicate ID or unknown outcome")
         seen.add(item["id"])

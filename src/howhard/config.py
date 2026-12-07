@@ -168,11 +168,14 @@ def load_config(path=None, *, directory=None, state_directory=None):
             raise HowHardError(f"classes.{cls}.epsilon: expected probability in (0, 1)")
     for model, spec in data["models"].items():
         text(model, "model id")
-        keys(spec, ["family", "efforts"], ["weight"], f"models.{model}")
+        keys(spec, ["family"], ["efforts", "weight"], f"models.{model}")
         text(spec["family"], f"models.{model}.family")
-        efforts = spec["efforts"]
-        if not isinstance(efforts, list) or not efforts or any(not isinstance(e, str) or not e or e == "model_default" for e in efforts) or len(set(efforts)) != len(efforts):
+        efforts = spec.get("efforts", [None])
+        if (not isinstance(efforts, list) or not efforts
+                or any(e is not None and (not isinstance(e, str) or not e or e == "model_default") for e in efforts)
+                or len(set(efforts)) != len(efforts)):
             raise HowHardError(f"models.{model}.efforts: unknown, duplicate or missing effort")
+        spec["efforts"] = efforts
         number(spec.get("weight", 1.0), f"models.{model}.weight", positive=True)
     for task, cls in data.get("task_types", {}).items():
         text(task, "task_type", label=True)

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .context import DECISION_FORMAT, FORMAT, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, canonical, digest, validate_project, validate_text
-from .validation import HowHardError, keys, text
+from .validation import HowHardError, effort as validate_effort, keys, text
 
 
 def host(receipt):
@@ -21,7 +21,7 @@ def agent(receipt, cell=None):
     """The agent label stored with a cell (the chosen cell by default); ``None`` is unnamed."""
     cell = receipt["chosen"] if cell is None else cell
     pair = cell["model"], cell["effort"]
-    return next((c.get("agent") for c in receipt["native_candidates"] if (c["model"], c["effort"]) == pair), None)
+    return next((c.get("agent") for c in receipt["native_candidates"] if (c["model"], c.get("effort")) == pair), None)
 
 
 def scored_receipt(config, row, receipts=None):
@@ -192,9 +192,10 @@ def load(config, source, *, for_scoring=False):
     if type(value["seed"]) is not int or value["seed"] < 0:
         raise HowHardError("decision.seed: expected non-negative integer")
     keys(value["chosen"], ["model", "family", "effort"], where="decision.chosen")
-    for key, item in value["chosen"].items():
-        text(item, f"decision.chosen.{key}")
-    if (value["chosen"]["model"], value["chosen"]["effort"]) not in {(c["model"], c["effort"]) for c in value["native_candidates"]}:
+    text(value["chosen"]["model"], "decision.chosen.model")
+    text(value["chosen"]["family"], "decision.chosen.family")
+    validate_effort(value["chosen"]["effort"], "decision.chosen.effort")
+    if (value["chosen"]["model"], value["chosen"]["effort"]) not in {(c["model"], c["effort"]) for c in inventory}:
         raise HowHardError("decision.chosen: not in its native candidate inventory")
     model = config.data["models"].get(value["chosen"]["model"])
     if model is None or model["family"] != value["chosen"]["family"] or value["chosen"]["effort"] not in model["efforts"]:

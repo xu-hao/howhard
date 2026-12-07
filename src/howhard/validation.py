@@ -55,3 +55,15 @@ def name(value, where, *, limit=64):
     if len(value) > limit:
         raise HowHardError(f"{where}: names must be at most {limit} characters")
     return value
+
+
+def effort(value, where="effort", *, label=False):
+    """Validate an optional reasoning-effort identifier (``None`` for fixed-effort models)."""
+    if value is None:
+        return None
+    return text(value, where, label=label)
+
+
+def effort_sort_key(value):
+    """Deterministic sort key ordering ``None`` before string effort labels."""
+    return (value is not None, "" if value is None else value)
