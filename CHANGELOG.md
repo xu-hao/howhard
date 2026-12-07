@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 7.3.0 — 2026-12-07
+
+A minor release: candidate inventories, model catalogs, decision receipts, prototype cells,
+forecast schemas, and observations now accept `effort = null` (`None`) natively for
+fixed-effort models instead of requiring a placeholder effort string. Fully compatible with
+7.1.0–7.2.1 stores and receipts.
 
 - **Accept `null` effort for fixed-effort models (#211).** Native candidate cells, configured
   TOML inventories (by omitting `effort`), configured `[models.<id>]` entries (by omitting
@@ -10,6 +15,7 @@
   placeholder effort string. `howhard observe` accepts the 3-argument form
   `howhard observe TASK_TYPE MODEL OUTCOME` for `null`-effort observations, and human-readable
   CLI tables render `null` effort as `—`.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.3.0` (#213).
 
 ## 7.2.1 — 2026-12-06
 
