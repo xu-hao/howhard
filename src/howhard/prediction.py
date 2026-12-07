@@ -111,7 +111,7 @@ def stored_forecast(receipt):
     experts = state["beliefs"]["experts"]
     covered = all(e["key"] in panels for e in experts)
     return {"named": receipt["format"] == DECISION_FORMAT, "host": host(receipt),
-            "agents": {(c["model"], c["effort"]): c.get("agent") for c in receipt["native_candidates"]},
+            "agents": {(c["model"], c.get("effort")): c.get("agent") for c in receipt["native_candidates"]},
             "guesses": {pair: guesses(panels, experts, pair) for pair in (panels["llm"] if covered else ())
                         if all(pair in panels[e["key"]] for e in experts)}}
 

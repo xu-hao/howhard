@@ -254,6 +254,8 @@ without creating a retrospective forecast:
 
 ```sh
 howhard observe TASK ACTUAL_MODEL ACTUAL_EFFORT OUTCOME --native --id EXECUTION_ID --text-file /tmp/original-task.txt --project-context /tmp/original-context.json --note 'Requested and actual execution differed; describe verified identities here' --json
+# For fixed-effort models (`effort: null`), omit ACTUAL_EFFORT (3-argument form):
+howhard observe TASK ACTUAL_MODEL OUTCOME --native --id EXECUTION_ID --text-file /tmp/original-task.txt --project-context /tmp/original-context.json --note 'Requested and actual execution differed; describe verified identities here' --json
 ```
 
 The task text and complete project snapshot come from the original decision's `context`,
@@ -279,6 +281,8 @@ howhard observe TASK MODEL EFFORT loud --amends EXECUTION_ID --id CORRECTION_ID 
 howhard observe TASK MODEL EFFORT clean --amends CORRECTION_ID --id NEXT_CORRECTION_ID --note 'Actual reason for revised judgment' --json
 howhard memory learn-context NEXT_CORRECTION_ID --json
 ```
+
+For fixed-effort models (`effort: null`), omit `EFFORT` in the amendment command (`howhard observe TASK MODEL OUTCOME --amends ...`).
 
 For erroneous measured usage, append an amendment with the intended current outcome
 and cause, plus `--measurement-corrections /tmp/measurement-corrections.json`. The host

@@ -984,7 +984,7 @@ def sync_observations(engine):
                                     pid,
                                     pair[0],
                                     cell_fams[pair],
-                                    pair[1],
+                                    _db_effort(pair[1]),
                                     None,
                                     json.dumps(st, sort_keys=True, separators=(",", ":")),
                                     now_ts,

@@ -1,11 +1,13 @@
 """Behavioral coverage for first-class null effort on fixed-effort models (#211)."""
 
+from copy import deepcopy
 import json
+import sqlite3
 import pytest
 
 from howhard import Engine, load_config
 from howhard.cli import main, render
-from howhard import decisions, native, prototypes, receipt_facts, refine
+from howhard import decisions, native, prediction, prototypes, receipt_facts, refine, success
 from howhard.llm import ClaudeCLI
 from howhard.report import report
 from howhard.validation import HowHardError
@@ -160,10 +162,24 @@ def test_end_to_end_null_effort_decision_prototype_reuse_receipt_facts_and_repor
         for pairs in loaded["semantic"]["exposures"].values()
     )
 
-    # Human-readable CLI render shows em-dash for null effort.
-    rendered = render(first)
+    # Human-readable CLI render shows em-dash for null effort, including in why explanations.
+    with_why = deepcopy(first)
+    with_why["why"] = [{"family": first["chosen"]["family"], "effort": None, "message": "higher expected cost"}]
+    rendered = render(with_why)
     assert "effort=—" in rendered
     assert f"{first['chosen']['family']}/—" in rendered
+    assert f"Why {first['chosen']['family']}/— lost: higher expected cost" in rendered
+
+    # In-memory receipt dict omitting "effort" on a fixed-effort candidate still validates and resolves agent/forecasts.
+    omitted_receipt = deepcopy(loaded)
+    for cand in omitted_receipt["native_candidates"]:
+        if cand.get("effort") is None:
+            cand.pop("effort", None)
+    validated_omitted = decisions.load(engine.config, omitted_receipt, for_scoring=True)
+    assert validated_omitted["chosen"]["effort"] is None
+    assert decisions.agent(omitted_receipt) == "agy"
+    sf = prediction.stored_forecast(omitted_receipt)
+    assert sf["agents"][(first["chosen"]["model"], None)] == "agy"
 
     # Observe via decision receipt inherits effort=None and syncs prototype_cells.
     obs = engine.observe_decision(
@@ -242,6 +258,31 @@ def test_cli_observe_three_arg_null_effort_and_decision_receipt(tmp_path, monkey
     assert len(reloaded.rows) == 1
     assert reloaded.rows[0]["effort"] is None
 
+    # 3-argument --amends and flush round-trip preserve effort=None.
+    rc_amend = main([
+        "observe",
+        "review",
+        "agy/gemini-pro-orchestrator-neon",
+        "loud",
+        "--amends",
+        "raw-null-1",
+        "--id",
+        "raw-null-1-amend",
+        "--note",
+        "Correction preserves null effort",
+        "--json",
+    ])
+    assert rc_amend == 0
+    amended = json.loads(capsys.readouterr().out)["observed"]
+    assert amended["effort"] is None
+    assert amended["amends"] == "raw-null-1"
+    assert main(["flush", "--json"]) == 0
+    flushed = json.loads(capsys.readouterr().out)
+    assert flushed["moved"] >= 2
+    assert "raw-null-1" in flushed["ids"] and "raw-null-1-amend" in flushed["ids"]
+    after_flush = Engine(directory=tmp_path)
+    assert any(r["id"] == "raw-null-1" and r["effort"] is None and r["outcome"] == "loud" for r in after_flush.rows)
+
     # 3-argument form with a non-outcome 3rd arg is rejected.
     rc_bad = main(["observe", "review", "agy/gemini-pro-orchestrator-neon", "high", "--native"])
     assert rc_bad == 2
@@ -293,3 +334,59 @@ def test_claude_cli_forecast_schema_allows_null_effort(monkeypatch):
     assert res["forecasts"][0]["effort"] is None
     effort_schema = captured["schema"]["properties"]["forecasts"]["items"]["properties"]["effort"]
     assert effort_schema == {"type": ["string", "null"]}
+
+
+def test_prototype_batch_backfill_handles_more_than_32_null_effort_rows(tmp_path):
+    """Batch backfill (> BACKFILL_BATCH_THRESHOLD rows) encodes effort=None via _db_effort without IntegrityError."""
+    n_rows = prototypes.BACKFILL_BATCH_THRESHOLD + 1
+    seed_engine = Engine(directory=tmp_path)
+    for i in range(n_rows):
+        seed_engine.observe(
+            "review",
+            "agy/gemini-pro-orchestrator-neon",
+            None,
+            "clean",
+            native=True,
+            id=f"bf-null-{i}",
+            tokens=4500,
+            seconds=18.0,
+            cost_usd=0.01,
+            task_text=f"Review batch backfill null effort item {i}",
+        )
+    seed_engine.flush()
+
+    # Clear payloads.sqlite3 so a fresh Engine enters the batch-backfill branch (> 32 rows, 0 prototypes).
+    db_path = seed_engine.config.state_root / "payloads.sqlite3"
+    if db_path.exists():
+        db_path.unlink()
+
+    engine = Engine(directory=tmp_path)
+    assert len(engine.rows) == n_rows
+    prototypes.sync_observations(engine)
+
+    with sqlite3.connect(db_path) as db:
+        proto_count = db.execute("SELECT COUNT(*) FROM prototypes").fetchone()[0]
+        cell_rows = db.execute("SELECT model, effort FROM prototype_cells").fetchall()
+    assert proto_count >= 1
+    assert ("agy/gemini-pro-orchestrator-neon", "") in cell_rows
+
+    # Decoding back from SQLite restores effort=None.
+    with sqlite3.connect(db_path) as db:
+        pids = [r[0] for r in db.execute("SELECT prototype_id FROM prototypes").fetchall()]
+        loaded_cells = prototypes._load_cells(db, pids)
+    assert any(
+        ("agy/gemini-pro-orchestrator-neon", None) in cells_map
+        for cells_map in loaded_cells.values()
+    )
+
+
+def test_selection_tie_break_orders_null_and_string_effort_without_type_error():
+    """Mixing None and string efforts in eligible_cells / drawn_cell tie-breaking sorts deterministically."""
+    null_cell = {"model": "agy/orchestrator", "family": "orch", "effort": None, "J": 10.0, "sampled_J": 10.0}
+    str_cell = {"model": "agy/orchestrator", "family": "orch", "effort": "high", "J": 10.0, "sampled_J": 10.0}
+    spreads = {("orch", None): 1.0, ("orch", "high"): 1.0}
+    best, eligible = success.eligible_cells([str_cell, null_cell], spreads, {}, {"uncertainty_multiplier": 1.0})
+    assert best["effort"] is None
+    assert len(eligible) == 2
+    drawn = success.drawn_cell([str_cell, null_cell])
+    assert drawn["effort"] is None
