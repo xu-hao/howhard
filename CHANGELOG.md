@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 7.3.1 — 2026-12-10
+
+A patch release: `claude-sdk-v1` usage accounting now accepts Claude Code `2.1.339`
+`thinkingTokens` and `cacheCreationEphemeral5mInputTokens` /
+`cacheCreationEphemeral1hInputTokens` cache-creation TTL partitioning while remaining
+fully compatible with 7.1.0–7.3.0 stores and receipts.
 
 - **Support Claude Code `2.1.339` `thinkingTokens` and ephemeral cache TTL fields in `claude-sdk-v1` (#218).**
   `howhard.accounting` now accepts `thinkingTokens`, `cacheCreationEphemeral5mInputTokens`,
@@ -11,6 +16,7 @@
   `cache_write_5m`, `cache_write_1h`, and any unpartitioned `cache_write` remainder while
   preserving backward compatibility when absent and failing closed on incomplete, null,
   overflowing, or non-monotonic cumulative TTL counts.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.3.1` (#220).
 
 ## 7.3.0 — 2026-12-07
 
