@@ -1273,8 +1273,12 @@ measurement and park collection. Later evidence can amend the same execution.
 Tokens are nonoverlapping `input`, `output`, `cache_read`, `cache_write`,
 `cache_write_5m`, and `cache_write_1h` categories. Unknown is null. Codex input includes
 cached input, which is subtracted once; reasoning output is already included in output.
-Claude input excludes cache reads/writes; cache creation TTL buckets partition total
-cache creation. Antigravity `input_tokens` excludes `cache_read_tokens`, `output_tokens`
+Claude input excludes cache reads/writes, output includes thinking (`output_tokens_details.thinking_tokens`
+in `claude-session-v1` and `thinkingTokens` in `claude-sdk-v1`; larger thinking is refused), and cache
+creation TTL buckets (`cache_creation.ephemeral_{5m,1h}_input_tokens` in `claude-session-v1` and
+`cacheCreationEphemeral{5m,1h}InputTokens` in `claude-sdk-v1`) partition total cache creation into
+`cache_write_5m`, `cache_write_1h`, and any unpartitioned `cache_write` remainder (incomplete, null, or
+overflowing TTL pairs are refused). Antigravity `input_tokens` excludes `cache_read_tokens`, `output_tokens`
 includes `thinking_tokens` (larger thinking is refused), a present `total_tokens` must
 equal input plus output, and cache writes are zero. A known aggregate never supplies a guessed partition. Optional segment `reported_tokens`
 retains a measured inclusive aggregate when category coverage is partial; effective scalar
@@ -1306,7 +1310,8 @@ prevents duplicate attachment in either order. Agent IDs are never guessed from 
 session aliases. Both arrays require distinct IDs and inclusive scope when nonempty.
 Claude SDK cumulative results require a same-session pre-invocation `modelUsage` baseline
 (an empty map explicitly means a fresh session), result UUID and declared child identities.
-Missing SDK baseline is unavailable; counter resets are refused. Antigravity stream
+Missing SDK baseline is unavailable; counter resets (including per-bucket TTL decreases or
+mixing unpartitioned and TTL-partitioned cumulative counters) are refused. Antigravity stream
 `result.usage` is also cumulative over the conversation: every `init`, `step_update` and
 `result` `conversation_id` must match `session_id`, a present `init.model` must match the
 manifest model, and a span holds at most one `result`. Without

@@ -18,7 +18,16 @@ ADAPTERS = ('codex-exec-v1', 'codex-session-v1', 'claude-sdk-v1', 'claude-sessio
 UNSUPPORTED_HOSTS = {adapter: () for adapter in ADAPTERS}
 CODEX_TOKEN_KEYS = frozenset({'input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'total_tokens'})
 CLAUDE_SESSION_TOKEN_KEYS = frozenset({'input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens_details'})
-CLAUDE_SDK_TOKEN_KEYS = frozenset({'inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'maxOutputTokens'})
+CLAUDE_SDK_TOKEN_KEYS = frozenset({
+    'inputTokens',
+    'outputTokens',
+    'thinkingTokens',
+    'cacheReadInputTokens',
+    'cacheCreationInputTokens',
+    'cacheCreationEphemeral5mInputTokens',
+    'cacheCreationEphemeral1hInputTokens',
+    'maxOutputTokens',
+})
 AGY_TOKEN_KEYS = frozenset({'input_tokens', 'output_tokens', 'cache_read_tokens', 'thinking_tokens', 'total_tokens'})
 MAX_SOURCE = 32 * 1024 * 1024
 MAX_SPAN = 16 * 1024 * 1024
@@ -281,24 +290,38 @@ def _codex_total(u):
 
 
 def _claude(u, *, sdk=False):
-    _check_token_keys(u, CLAUDE_SDK_TOKEN_KEYS if sdk else CLAUDE_SESSION_TOKEN_KEYS, 'Claude usage')
-    names = ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens') if sdk else ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
-    inp, out, read, write = (_count(u, k) for k in names)
-    if not sdk and u.get('output_tokens_details') is not None:
-        details = u['output_tokens_details']
-        _check_token_keys(details, frozenset({'thinking_tokens'}), 'Claude output_tokens_details')
-        thinking = _count(details, 'thinking_tokens')
+    if sdk:
+        _check_token_keys(u, CLAUDE_SDK_TOKEN_KEYS, 'Claude usage')
+        inp, out, read, write = (_count(u, k) for k in ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'))
+        thinking = _count(u, 'thinkingTokens')
         if out is not None and thinking is not None and thinking > out:
-            raise HowHardError('Claude thinking_tokens exceed inclusive output_tokens')
-    ttl = u.get('cache_creation')
-    if ttl is not None:
-        keys(ttl, ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'], where='Claude cache creation')
-        five, hour = (_count(ttl, k) for k in ('ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'))
-        if write is None or five is None or hour is None or five + hour > write:
-            raise HowHardError('Claude cache TTL counts exceed or lack total')
-        write -= five + hour
+            raise HowHardError('Claude thinkingTokens exceed inclusive outputTokens')
+        ttl_keys = ('cacheCreationEphemeral5mInputTokens', 'cacheCreationEphemeral1hInputTokens')
+        if any(k in u for k in ttl_keys):
+            five, hour = (_count(u, k) for k in ttl_keys)
+            if write is None or five is None or hour is None or five + hour > write:
+                raise HowHardError('Claude cache TTL counts exceed or lack total')
+            write -= five + hour
+        else:
+            five, hour = 0, 0
     else:
-        five, hour = 0, 0
+        _check_token_keys(u, CLAUDE_SESSION_TOKEN_KEYS, 'Claude usage')
+        inp, out, read, write = (_count(u, k) for k in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
+        if u.get('output_tokens_details') is not None:
+            details = u['output_tokens_details']
+            _check_token_keys(details, frozenset({'thinking_tokens'}), 'Claude output_tokens_details')
+            thinking = _count(details, 'thinking_tokens')
+            if out is not None and thinking is not None and thinking > out:
+                raise HowHardError('Claude thinking_tokens exceed inclusive output_tokens')
+        ttl = u.get('cache_creation')
+        if ttl is not None:
+            keys(ttl, ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'], where='Claude cache creation')
+            five, hour = (_count(ttl, k) for k in ('ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'))
+            if write is None or five is None or hour is None or five + hour > write:
+                raise HowHardError('Claude cache TTL counts exceed or lack total')
+            write -= five + hour
+        else:
+            five, hour = 0, 0
     return dict(input=inp, output=out, cache_read=read, cache_write=write, cache_write_5m=five, cache_write_1h=hour)
 
 

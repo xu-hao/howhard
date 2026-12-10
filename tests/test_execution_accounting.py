@@ -999,3 +999,294 @@ def test_pluggable_usage_adapter_registry_supports_fourth_backend_end_to_end(tmp
         unregister_usage_adapter("custom-cli-v1")
 
     assert "custom-cli-v1" not in registered_usage_adapters()
+
+
+def sdk_2_1_339_model(**changes):
+    return {
+        "inputTokens": 120,
+        "outputTokens": 45,
+        "thinkingTokens": 18,
+        "cacheReadInputTokens": 600,
+        "cacheCreationInputTokens": 300,
+        "cacheCreationEphemeral5mInputTokens": 100,
+        "cacheCreationEphemeral1hInputTokens": 200,
+        "webSearchRequests": 0,
+        "costUSD": 0.015,
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "canonicalModel": "claude-sonnet-5-5-20261101",
+        "provider": "anthropic",
+        "costBasis": "list_price",
+        **changes,
+    }
+
+
+def test_claude_sdk_2_1_339_thinking_and_ttl_fields_collect_and_price(tmp_path, monkeypatch, capsys):
+    from howhard.cli import main
+
+    model_usage = sdk_2_1_339_model()
+    event = sdk_event(
+        total_cost_usd=0.015,
+        modelUsage={"fixture-model": model_usage},
+        model_usage_since_last_result={"fixture-model": deepcopy(model_usage)},
+    )
+    manifest = sdk_manifest(tmp_path, event, host_version="2.1.339")
+    usage = collect(manifest)
+    assert usage["status"] == "complete"
+    assert usage["provenance"]["host_version"] == "2.1.339"
+    segment = usage["segments"][0]
+    assert segment["tokens"] == counts(
+        input=120,
+        output=45,
+        cache_read=600,
+        cache_write=0,
+        cache_write_5m=100,
+        cache_write_1h=200,
+    )
+    assert segment["reported_tokens"] == 1065
+    assert segment["estimated_cost"] == {
+        "usd": 0.015,
+        "source": "claude-client",
+        "version": "2.1.339",
+    }
+    assert segment["billed_cost"] is None
+
+    monkeypatch.chdir(tmp_path)
+    manifest_path = tmp_path / "sdk-2.1.339-manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    assert main(["usage", "collect", "--manifest", str(manifest_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == usage
+
+    ttl_card = card(
+        rates=counts(
+            input=2,
+            output=8,
+            cache_read=0.2,
+            cache_write=None,
+            cache_write_5m=2.5,
+            cache_write_1h=4,
+        )
+    )
+    priced = collect(sdk_manifest(tmp_path, event, host_version="2.1.339", rate_card=ttl_card))
+    assert priced["segments"][0]["estimated_cost"]["usd"] == pytest.approx(
+        (120 * 2 + 45 * 8 + 600 * 0.2 + 100 * 2.5 + 200 * 4) / 1e6
+    )
+
+
+def test_claude_sdk_partial_ttl_split_leaves_unpartitioned_remainder_in_cache_write(tmp_path):
+    event = sdk_event(
+        total_cost_usd=0.015,
+        modelUsage={
+            "fixture-model": sdk_2_1_339_model(
+                cacheCreationInputTokens=300,
+                cacheCreationEphemeral5mInputTokens=100,
+                cacheCreationEphemeral1hInputTokens=150,
+            )
+        },
+    )
+    priced = collect(sdk_manifest(tmp_path, event, host_version="2.1.339", rate_card=card()))
+    segment = priced["segments"][0]
+    assert segment["tokens"] == counts(
+        input=120,
+        output=45,
+        cache_read=600,
+        cache_write=50,
+        cache_write_5m=100,
+        cache_write_1h=150,
+    )
+    assert segment["reported_tokens"] == 1065
+    assert segment["estimated_cost"]["usd"] == pytest.approx(
+        (120 * 2 + 45 * 8 + 600 * 0.2 + 50 * 3 + 100 * 2.5 + 150 * 4) / 1e6
+    )
+
+
+def test_claude_sdk_ttl_cumulative_baseline_subtraction_and_reset_rejection(tmp_path):
+    current_model = sdk_2_1_339_model()
+    event = sdk_event(total_cost_usd=0.015, modelUsage={"fixture-model": current_model})
+    baseline_model = sdk_2_1_339_model(
+        inputTokens=50,
+        outputTokens=20,
+        thinkingTokens=10,
+        cacheReadInputTokens=200,
+        cacheCreationInputTokens=120,
+        cacheCreationEphemeral5mInputTokens=40,
+        cacheCreationEphemeral1hInputTokens=80,
+        costUSD=0.006,
+    )
+    manifest = {
+        **sdk_manifest(tmp_path, event, host_version="2.1.339"),
+        "baseline": {"session_id": "session", "modelUsage": {"fixture-model": baseline_model}},
+    }
+    usage = collect(manifest)
+    segment = usage["segments"][0]
+    assert segment["tokens"] == counts(
+        input=70,
+        output=25,
+        cache_read=400,
+        cache_write=0,
+        cache_write_5m=60,
+        cache_write_1h=120,
+    )
+    assert segment["reported_tokens"] == 675
+    assert segment["estimated_cost"]["usd"] == pytest.approx(0.009)
+    assert len(usage["provenance"]["baseline_sha256"]) == 64
+
+    # Per-bucket TTL decrease fails as a cumulative reset even when total cacheCreationInputTokens grew.
+    decreased_5m = sdk_2_1_339_model(
+        inputTokens=50,
+        outputTokens=20,
+        thinkingTokens=10,
+        cacheReadInputTokens=200,
+        cacheCreationInputTokens=250,
+        cacheCreationEphemeral5mInputTokens=150,
+        cacheCreationEphemeral1hInputTokens=100,
+        costUSD=0.006,
+    )
+    with pytest.raises(HowHardError, match="reset"):
+        collect({**manifest, "baseline": {"session_id": "session", "modelUsage": {"fixture-model": decreased_5m}}})
+
+    decreased_1h = sdk_2_1_339_model(
+        inputTokens=50,
+        outputTokens=20,
+        thinkingTokens=10,
+        cacheReadInputTokens=200,
+        cacheCreationInputTokens=250,
+        cacheCreationEphemeral5mInputTokens=40,
+        cacheCreationEphemeral1hInputTokens=210,
+        costUSD=0.006,
+    )
+    with pytest.raises(HowHardError, match="reset"):
+        collect({**manifest, "baseline": {"session_id": "session", "modelUsage": {"fixture-model": decreased_1h}}})
+
+    # Mixing an unpartitioned baseline with a TTL-partitioned current result produces a negative cache_write delta.
+    unpartitioned_baseline = sdk_model(
+        inputTokens=50,
+        outputTokens=20,
+        cacheReadInputTokens=200,
+        cacheCreationInputTokens=120,
+        costUSD=0.006,
+    )
+    with pytest.raises(HowHardError, match="reset"):
+        collect(
+            {
+                **manifest,
+                "baseline": {"session_id": "session", "modelUsage": {"fixture-model": unpartitioned_baseline}},
+            }
+        )
+
+    # Mixing a TTL-partitioned baseline with an unpartitioned current result produces a negative TTL delta.
+    unpartitioned_event = sdk_event(
+        total_cost_usd=0.015,
+        modelUsage={
+            "fixture-model": sdk_model(
+                inputTokens=120,
+                outputTokens=45,
+                cacheReadInputTokens=600,
+                cacheCreationInputTokens=300,
+                costUSD=0.015,
+            )
+        },
+    )
+    with pytest.raises(HowHardError, match="reset"):
+        collect(
+            {
+                **sdk_manifest(tmp_path, unpartitioned_event, host_version="2.1.339"),
+                "baseline": {"session_id": "session", "modelUsage": {"fixture-model": baseline_model}},
+            }
+        )
+
+
+def test_claude_sdk_backward_compatibility_and_branch_separation(tmp_path):
+    # Older SDK output without the three new fields keeps all cache creation in cache_write.
+    legacy = collect(sdk_manifest(tmp_path, host_version="2.1.339"))
+    assert legacy["status"] == "complete"
+    assert legacy["segments"][0]["tokens"] == counts(input=100, output=20, cache_read=40, cache_write=30)
+    assert legacy["segments"][0]["reported_tokens"] == 190
+
+    # thinkingTokens alone (0, equal to outputTokens, or None) is inclusive and leaves TTL buckets zero.
+    for thinking in (0, 20, None):
+        only_thinking = sdk_event(modelUsage={"fixture-model": sdk_model(thinkingTokens=thinking)})
+        result = collect(sdk_manifest(tmp_path, only_thinking, host_version="2.1.339"))
+        assert result["segments"][0]["tokens"] == counts(input=100, output=20, cache_read=40, cache_write=30)
+        assert result["segments"][0]["reported_tokens"] == 190
+
+    # TTL keys alone without thinkingTokens work cleanly.
+    only_ttl = sdk_event(
+        modelUsage={
+            "fixture-model": sdk_model(
+                cacheCreationEphemeral5mInputTokens=12,
+                cacheCreationEphemeral1hInputTokens=18,
+            )
+        }
+    )
+    ttl_result = collect(sdk_manifest(tmp_path, only_ttl, host_version="2.1.339"))
+    assert ttl_result["segments"][0]["tokens"] == counts(
+        input=100, output=20, cache_read=40, cache_write=0, cache_write_5m=12, cache_write_1h=18
+    )
+
+    # SDK branch does not fall through to snake_case session cache_creation.
+    with_snake_ttl = sdk_event(
+        modelUsage={
+            "fixture-model": sdk_model(
+                cache_creation={"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}
+            )
+        }
+    )
+    no_fallthrough = collect(sdk_manifest(tmp_path, with_snake_ttl, host_version="2.1.339"))
+    assert no_fallthrough["segments"][0]["tokens"] == counts(input=100, output=20, cache_read=40, cache_write=30)
+
+
+def test_claude_sdk_invalid_thinking_and_ttl_fields_fail_closed(tmp_path):
+    # thinkingTokens > outputTokens is refused.
+    too_much_thinking = sdk_event(total_cost_usd=0.015, modelUsage={"fixture-model": sdk_2_1_339_model(thinkingTokens=46)})
+    with pytest.raises(HowHardError, match="thinkingTokens exceed inclusive outputTokens"):
+        collect(sdk_manifest(tmp_path, too_much_thinking, host_version="2.1.339"))
+
+    # Negative, boolean, or non-integer thinkingTokens or TTL values are refused.
+    for bad_field, bad_value in (
+        ("thinkingTokens", -1),
+        ("thinkingTokens", True),
+        ("thinkingTokens", False),
+        ("thinkingTokens", 1.5),
+        ("cacheCreationEphemeral5mInputTokens", -1),
+        ("cacheCreationEphemeral5mInputTokens", True),
+        ("cacheCreationEphemeral1hInputTokens", -1),
+        ("cacheCreationEphemeral1hInputTokens", False),
+    ):
+        bad_event = sdk_event(total_cost_usd=0.015, modelUsage={"fixture-model": sdk_2_1_339_model(**{bad_field: bad_value})})
+        with pytest.raises(HowHardError, match="nonnegative integer"):
+            collect(sdk_manifest(tmp_path, bad_event, host_version="2.1.339"))
+
+    # Overflowing, incomplete, null, or totalless TTL partitions fail closed.
+    bad_ttl_models = [
+        sdk_2_1_339_model(cacheCreationInputTokens=300, cacheCreationEphemeral5mInputTokens=101, cacheCreationEphemeral1hInputTokens=200),
+        {k: v for k, v in sdk_2_1_339_model(cacheCreationEphemeral5mInputTokens=0, cacheCreationEphemeral1hInputTokens=0).items() if k != "cacheCreationInputTokens"},
+        sdk_2_1_339_model(cacheCreationInputTokens=None, cacheCreationEphemeral5mInputTokens=0, cacheCreationEphemeral1hInputTokens=0),
+        {k: v for k, v in sdk_2_1_339_model().items() if k != "cacheCreationEphemeral1hInputTokens"},
+        {k: v for k, v in sdk_2_1_339_model().items() if k != "cacheCreationEphemeral5mInputTokens"},
+        sdk_2_1_339_model(cacheCreationEphemeral5mInputTokens=None),
+        sdk_2_1_339_model(cacheCreationEphemeral1hInputTokens=None),
+        sdk_2_1_339_model(cacheCreationEphemeral5mInputTokens=None, cacheCreationEphemeral1hInputTokens=None),
+    ]
+    for bad_model in bad_ttl_models:
+        bad_event = sdk_event(total_cost_usd=0.015, modelUsage={"fixture-model": bad_model})
+        with pytest.raises(HowHardError, match="Claude cache TTL counts exceed or lack total"):
+            collect(sdk_manifest(tmp_path, bad_event, host_version="2.1.339"))
+        # Malformed baseline modelUsage fails closed identically.
+        valid_event = sdk_event(total_cost_usd=0.015, modelUsage={"fixture-model": sdk_2_1_339_model()})
+        with pytest.raises(HowHardError, match="Claude cache TTL counts exceed or lack total"):
+            collect(
+                {
+                    **sdk_manifest(tmp_path, valid_event, host_version="2.1.339"),
+                    "baseline": {"session_id": "session", "modelUsage": {"fixture-model": bad_model}},
+                }
+            )
+
+    # Unknown token keys remain fail-closed.
+    for unknown_key in ("reasoningTokens", "cacheCreationEphemeral10mInputTokens", "output_tokens_details"):
+        unknown_event = sdk_event(
+            total_cost_usd=0.015,
+            modelUsage={"fixture-model": sdk_2_1_339_model(**{unknown_key: 5})},
+        )
+        with pytest.raises(HowHardError, match="unsupported token field"):
+            collect(sdk_manifest(tmp_path, unknown_event, host_version="2.1.339"))

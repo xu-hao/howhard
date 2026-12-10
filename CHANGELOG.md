@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Support Claude Code `2.1.339` `thinkingTokens` and ephemeral cache TTL fields in `claude-sdk-v1` (#218).**
+  `howhard.accounting` now accepts `thinkingTokens`, `cacheCreationEphemeral5mInputTokens`,
+  and `cacheCreationEphemeral1hInputTokens` on `claude-sdk-v1` `modelUsage` entries alongside
+  existing fields. `thinkingTokens` is validated as an inclusive nonnegative integer subset of
+  `outputTokens`, and `cacheCreationEphemeral5mInputTokens` plus
+  `cacheCreationEphemeral1hInputTokens` partition `cacheCreationInputTokens` into
+  `cache_write_5m`, `cache_write_1h`, and any unpartitioned `cache_write` remainder while
+  preserving backward compatibility when absent and failing closed on incomplete, null,
+  overflowing, or non-monotonic cumulative TTL counts.
+
 ## 7.3.0 — 2026-12-07
 
 A minor release: candidate inventories, model catalogs, decision receipts, prototype cells,
