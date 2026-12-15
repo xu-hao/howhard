@@ -94,14 +94,17 @@ own earlier evaluation history. No operation deletes original outcome evidence.
 
 ## Reader and retrieval
 
-The reader receives the original task, a freshly captured project snapshot, candidate
-model/effort cells, current belief summaries, semantic memories and relevant recorded
-experience. [Execution experience retrieval](retrieval.md) uses BM25 plus HNSW, fuses
+The reader receives the original task, the project's parameters, revision and short
+{ref}`description <project-description>` (from a freshly captured snapshot, without its files),
+candidate model/effort cells, current belief summaries, semantic memories and relevant
+recorded experience. Each recorded experience shows the same description of its own project.
+[Execution experience retrieval](retrieval.md) uses BM25 plus HNSW, fuses
 up to 200 candidates, and applies a compact pretrained MiniLM-L4 INT8 cross-encoder to select up to eight
 observed executions/written lessons. Relevance includes broader/narrower task demands
 and project constraints. The calling agent remains the final reasoning stage.
 It can request bounded additional `memory.search`, `memory.read`, `evidence.search`,
-`evidence.read` and `project.read` operations. Retrieval/reranking stages are replaceable.
+`evidence.read` and `project.read` operations; the request holds no project files, so
+`project.read` is how the reader sees one. Retrieval/reranking stages are replaceable.
 No retrieval recall or routing-quality guarantee is implied.
 
 `project.read` is limited to regular project source/documentation/manifest files inside

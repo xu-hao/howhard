@@ -90,8 +90,9 @@ routing request requires an explicit native inventory.
 
 Evaluate only `baseline_request` in a fresh stateless model context, without memory,
 historical evidence, learned tables or prior conversation. Preserve those prospective
-forecasts. Separately reason over `request` using original task/project text, memories
-and actual experience. Retrieve only through the backend's bounded tools:
+forecasts. Separately reason over `request` using the original task text, the project's short
+description (read a file with `project.read`), memories and actual experience. Retrieve only
+through the backend's bounded tools:
 
 The backend supplies up to eight precedents after BM25/HNSW retrieval and pretrained
 compact local cross-encoder reranking. Read-only `execution:RUN_ID` memory experts refer to actual observed

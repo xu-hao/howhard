@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **The memory reader gets the project description, not the project's files (#224).** The
+  `request` that `context`, `retrieve` and `decide` return, and that a configured provider's
+  memory reader is called with, held the whole project snapshot (README, manifest and source
+  text, and a fingerprint) for the task and for every earlier run it listed or read through
+  `evidence.search` and `evidence.read`. Each `project_context` there is now
+  `{parameters, revision, description}`, as in the independent reader's `baseline_request` and
+  in retrieval, and `null` for a run recorded without a project. A run shows the description of
+  its own stored snapshot. Receipts, observed runs and the `memory learn-context` request keep
+  the whole snapshot, the versions of `execution:` experts do not change, and `project.read`
+  still reads a file and is still refused when the project has changed since the request. A
+  calling agent that read project text from `request.context.project_context.text` should
+  call `project.read` for the file it needs. Stored receipts and inference caches keep working.
+
 ## 7.3.1 — 2026-12-10
 
 A patch release: `claude-sdk-v1` usage accounting now accepts Claude Code `2.1.339`

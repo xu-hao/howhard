@@ -240,8 +240,12 @@ def request(engine, prepared):
     return payload, snapshot
 
 
-def visible_request(payload):
-    """Keep unselected expert bookkeeping out of the model's context."""
+def selected_request(payload):
+    """The request with unselected expert bookkeeping left out, and every project snapshot whole.
+
+    The inference cache identifies an answer by this request, because the request the answer was made for
+    goes into the receipt: an answer is never replayed for another snapshot of the project.
+    """
     result = deepcopy(payload)
     for internal in ("prototype_context", "preset_forecasts", "unseen_cells"):
         result.pop(internal, None)
@@ -249,6 +253,25 @@ def visible_request(payload):
     visible = {prefix+"llm", *(f"{prefix}memory:{id}:{version}" for id, version in visible_memories(payload))}
     result["beliefs"]["experts"] = [e for e in result["beliefs"]["experts"] if e["key"] in visible]
     normalize_support(result["beliefs"]["experts"])
+    return result
+
+
+def visible_request(payload):
+    """What the memory reader is given: the selected request with each project snapshot shown as its description.
+
+    The reader is told what each project is, as retrieval and the independent reader are, and reads a file with
+    ``project.read`` when it needs one. Only this copy changes: the payload, receipts and stored runs keep the
+    whole snapshots, and the experts are chosen from the payload so that their versions stay exact.
+    """
+    result = selected_request(payload)
+    result["context"] = reader_context(result["context"])
+    result["evidence"] = [reader_context(row) if isinstance(row, dict) else row for row in result["evidence"]]
+    for item in result["retrieval"]:
+        name, data = item["request"]["tool"], item["result"]
+        if name == "evidence.search" and isinstance(data, list):
+            item["result"] = [reader_context(row) if isinstance(row, dict) else row for row in data]
+        elif name == "evidence.read" and isinstance(data, dict):
+            item["result"] = reader_context(data)
     return result
 
 
@@ -585,11 +608,11 @@ def complete(engine, payload, snapshot, *, host=None):
     else:
         current["phase"] = "memory"
         baseline_reason = "Materialized prototype baseline."
-        mem_hit = _cache_read(cache_path(visible_request(current)), visible_request(current), snapshot, host)
+        mem_hit = _cache_read(cache_path(selected_request(current)), selected_request(current), snapshot, host)
         if mem_hit is not None:
             return mem_hit
 
-    memory_initial = visible_request(current)
+    memory_initial = selected_request(current)
     memory_calls = []
     for round_number in range(SETTINGS["retrieval_rounds"] + 1):
         if snapshot["memories"]:
