@@ -449,10 +449,13 @@ def _opening_prose(text, limit, *, whole, code_ends):
 
 
 def project_description(project):
-    """What retrieval and the independent reader are told the project is.
+    """What retrieval, the independent baseline reader and the memory reader are told the project is.
 
     The description file captured with the snapshot when there was one, else the description
-    derived from the snapshot's text. A snapshot without a project gives the empty text.
+    derived from the snapshot's text. Both baseline requests and memory-phase reader requests
+    (including historical evidence rows, via ``visible_request`` and ``reader_context``) show
+    this description in place of captured project files. A snapshot without a project gives
+    the empty text.
     """
     if not project:
         return ""
@@ -490,10 +493,12 @@ def description_notice(config, project):
 
 
 def reader_context(context):
-    """The task context an independent reader is given: the project's description, not its files.
+    """A task context or historical evidence row for a reader: the project's description, not its files.
 
-    The captured project text (READMEs, manifests, source heads) stays in the snapshot; the reader
-    gets the observable parameters, the revision and the same description that retrieval uses.
+    Used for independent baseline requests and, via ``visible_request``, for memory-phase reader
+    requests and their historical evidence rows. The captured project text (READMEs, manifests,
+    source heads) stays in the snapshot; the reader gets the observable parameters, the revision
+    and the same description that retrieval uses.
     """
     result = deepcopy(context)
     project = result.get("project_context")
