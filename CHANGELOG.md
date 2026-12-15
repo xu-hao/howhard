@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 7.3.2 — 2026-12-15
+
+A patch release: memory-phase reader requests and historical evidence rows now receive
+the short project description instead of captured project files while remaining fully
+compatible with 7.1.0–7.3.1 stores, receipts, and inference caches.
 
 - **The memory reader gets the project description, not the project's files (#224).** The
   `request` that `context`, `retrieve` and `decide` return, and that a configured provider's
@@ -14,6 +18,9 @@
   still reads a file and is still refused when the project has changed since the request. A
   calling agent that read project text from `request.context.project_context.text` should
   call `project.read` for the file it needs. Stored receipts and inference caches keep working.
+- Update `project_description` and `reader_context` docstrings in `src/howhard/context.py`
+  to cover memory-phase requests and historical evidence rows (#226).
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.3.2` (#228).
 
 ## 7.3.1 — 2026-12-10
 
