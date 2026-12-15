@@ -52,8 +52,9 @@ the host's actual tools execute the task.
    Honor the user/application's fixed retrieval configuration. Do not edit it or try
    to upgrade its reranker when results are weak; retrieval tools accept no tier,
    model or configuration override.
-   Retrieval and the independent reader see a short project description, not the
-   project's files. `context` reports it in `project_description` (`source`: `file`,
+   Retrieval, the independent reader and the `request` you reason over carry a short
+   project description, not the project's files; read a file with `project.read`.
+   `context` reports it in `project_description` (`source`: `file`,
    `derived` or `none`). When the source is not `file`, write `.howhard-description` at
    the repository's top level: a few factual sentences (about 600 characters, at most
    1,000) on what the project is for, its domain, main languages and constraints, with

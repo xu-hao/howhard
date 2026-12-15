@@ -5,7 +5,9 @@ a short {ref}`project description <project-description>`, not the project's file
 lexical feature hashing or contextual regression. Retrieval represents earlier tasks the same
 way, and the coarse threshold reader uses its relevance scores; it does not replace the
 original task text. Historical observations preserve
-the task and snapshot captured for the actual execution.
+the task and snapshot captured for the actual execution. The memory reader's `request`
+carries the same short description, for the task and for each earlier run it shows, in place
+of the project's files.
 
 ## Capturing project state
 
@@ -36,9 +38,9 @@ are gathered automatically. No coverage value is guessed from the existence of t
 (project-description)=
 ## The project description
 
-Retrieval and the independent reader are told what the project is in a few sentences, not
-through its files. Write those sentences into `.howhard-description` at the top of the
-repository and commit it with the project:
+Retrieval, the independent reader and the memory reader are told what the project is in a few
+sentences, not through its files. Write those sentences into `.howhard-description` at the top
+of the repository and commit it with the project:
 
 ```text
 howhard chooses the model and reasoning effort for a task an AI agent delegates. It reads
@@ -76,7 +78,16 @@ library and command line with an SQLite store.
   many README edits (a quickstart, badges) do not change what the project is.
 
 The full capture (READMEs, manifests, source file heads) stays in the snapshot and its
-fingerprint; only what retrieval and the reader see changes.
+fingerprint; only what retrieval and the readers see changes.
+
+In the memory reader's `request`, the task's `context.project_context` and the
+`project_context` of each earlier run it shows (in `evidence`, and in the rows that
+`evidence.search` and `evidence.read` return) hold only `parameters`, `revision` and
+`description`, or `null` for a run recorded without a project. Each run shows the description of
+its own stored snapshot. Only the request shown to the reader is shortened: the receipt, the
+observed run and the `memory learn-context` request for the memory writer keep the whole
+snapshot. A reader that needs a file asks for it with `project.read`, which is refused once the
+project no longer matches the snapshot the request was made for.
 
 ## Record the decision-time context
 
