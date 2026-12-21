@@ -87,16 +87,45 @@ def wheel_entries(archive: zipfile.ZipFile) -> Iterator[tuple[str, ArchiveEntry]
             yield member.filename, ArchiveEntry(mode, "unsupported type")
 
 
+def raw_tar_member_name(archive: tarfile.TarFile, member: tarfile.TarInfo) -> str:
+    """Return a tar member's name before tarfile strips trailing slashes."""
+    if "path" in member.pax_headers:
+        return member.pax_headers["path"]
+    if not member.isdir():
+        return member.name
+    position = archive.fileobj.tell()
+    try:
+        offset = member.offset
+        while True:
+            archive.fileobj.seek(offset)
+            header = archive.fileobj.read(tarfile.BLOCKSIZE)
+            typeflag = header[156:157]
+            size = int(header[124:136].rstrip(b"\0 ") or b"0", 8)
+            if typeflag == tarfile.GNUTYPE_LONGNAME:
+                return archive.fileobj.read(size).split(b"\0", 1)[0].decode(archive.encoding, archive.errors)
+            if typeflag in (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGLINK):
+                offset += tarfile.BLOCKSIZE + ((size + tarfile.BLOCKSIZE - 1) // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+                continue
+            name = header[0:100].split(b"\0", 1)[0].decode(archive.encoding, archive.errors)
+            prefix = header[345:500].split(b"\0", 1)[0].decode(archive.encoding, archive.errors)
+            return f"{prefix}/{name}" if prefix else name
+    finally:
+        archive.fileobj.seek(position)
+
+
 def sdist_entries(archive: tarfile.TarFile) -> Iterator[tuple[str, ArchiveEntry]]:
     for member in archive:
+        name = raw_tar_member_name(archive, member)
+        if member.isdir() and is_normalized_relative_posix_path(name, is_directory=True):
+            name = member.name
         if member.issym():
-            yield member.name, ArchiveEntry(member.mode, "symlink", member.linkname)
+            yield name, ArchiveEntry(member.mode, "symlink", member.linkname)
         elif member.isdir():
-            yield member.name, ArchiveEntry(member.mode, "directory")
+            yield name, ArchiveEntry(member.mode, "directory")
         elif member.isreg():
-            yield member.name, ArchiveEntry(member.mode, "file")
+            yield name, ArchiveEntry(member.mode, "file")
         else:
-            yield member.name, ArchiveEntry(member.mode, "unsupported type")
+            yield name, ArchiveEntry(member.mode, "unsupported type")
 
 
 def expected_wheel_entry(
