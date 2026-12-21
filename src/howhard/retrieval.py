@@ -7,6 +7,8 @@ from copy import deepcopy
 from contextlib import contextmanager
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import sqlite3
 from threading import Lock
@@ -71,6 +73,33 @@ def validate_ranking(ranking, known, where):
     return ranking
 
 
+def _fastembed_local_cache(cache_directory):
+    """Return a pre-warmed FastEmbed cache when ``cache_directory`` lacks the embedder."""
+    local = Path(cache_directory)
+    if (local / "models--Qdrant--bge-small-en-v1.5-onnx-Q").is_dir() or (local / "fast-bge-small-en-v1.5").is_dir():
+        return None
+    env_cache = os.environ.get("FASTEMBED_CACHE_PATH")
+    if env_cache and Path(env_cache).is_dir():
+        return env_cache
+    return None
+
+
+def _hf_prewarmed_cache(cache_directory, model_name, revision):
+    """Return a pre-warmed HuggingFace hub cache containing ``model_name`` at ``revision``."""
+    repo_dir = f"models--{model_name.replace('/', '--')}"
+    if (Path(cache_directory) / repo_dir / "snapshots" / revision).is_dir():
+        return None
+    candidates = []
+    if os.environ.get("HF_HUB_CACHE"):
+        candidates.append(Path(os.environ["HF_HUB_CACHE"]))
+    if os.environ.get("HF_HOME"):
+        candidates.append(Path(os.environ["HF_HOME"]) / "hub")
+    for candidate in candidates:
+        if (candidate / repo_dir / "snapshots" / revision).is_dir():
+            return str(candidate)
+    return None
+
+
 class FastEmbedder:
     identity = "fastembed-0.9.1:" + EMBED_MODEL
     dimensions = 384
@@ -87,7 +116,14 @@ class FastEmbedder:
                 return cached.copy()
         if self.model is None:
             from fastembed import TextEmbedding
-            self.model = TextEmbedding(EMBED_MODEL, cache_dir=str(self.cache_directory), threads=1)
+            prewarmed = _fastembed_local_cache(self.cache_directory)
+            if prewarmed is not None:
+                try:
+                    self.model = TextEmbedding(EMBED_MODEL, cache_dir=prewarmed, threads=1, local_files_only=True)
+                except Exception:
+                    self.model = None
+            if self.model is None:
+                self.model = TextEmbedding(EMBED_MODEL, cache_dir=str(self.cache_directory), threads=1)
         method = self.model.query_embed if query else self.model.passage_embed
         result = np.asarray(list(method(texts, batch_size=32)), dtype=np.float32)
         if query and len(texts) == 1:
@@ -139,9 +175,19 @@ class FastEmbedReranker:
             from huggingface_hub import snapshot_download
             from fastembed.rerank.cross_encoder import TextCrossEncoder
             from fastembed.common.model_description import ModelSource
-            path = snapshot_download(
-                self.model_name, revision=self.revision, cache_dir=str(self.cache_directory),
-                allow_patterns=["*.json", "*.txt", self.model_file])
+            path = None
+            prewarmed = _hf_prewarmed_cache(self.cache_directory, self.model_name, self.revision)
+            if prewarmed is not None:
+                try:
+                    path = snapshot_download(
+                        self.model_name, revision=self.revision, cache_dir=prewarmed,
+                        allow_patterns=["*.json", "*.txt", self.model_file], local_files_only=True)
+                except Exception:
+                    path = None
+            if path is None:
+                path = snapshot_download(
+                    self.model_name, revision=self.revision, cache_dir=str(self.cache_directory),
+                    allow_patterns=["*.json", "*.txt", self.model_file])
             with _MODEL_REGISTRATION:
                 if not any(m["model"] == self.alias for m in TextCrossEncoder.list_supported_models()):
                     TextCrossEncoder.add_custom_model(

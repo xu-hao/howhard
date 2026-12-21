@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Declare AGCoord overflow toolchain image (#234).** Add `.agcoord/overflow.json` and
+  `.agcoord/Dockerfile` with Python 3.12, `howhard` runtime/test/docs dependencies, and
+  pre-warmed embedding and reranker model caches, and allow overflow by default for
+  `[run]` in `agcoord.toml` while keeping `[gate]` `no_overflow = true`.
 - **Normalize permissions in the source distribution and wheel (#232).** Both archives
   are built with `flit_core`. Regular files have mode `0644`, or `0755` for an
   executable script, regardless of umask. The release check refuses unexpected

@@ -119,3 +119,94 @@ def test_reranker_pairs_texts_cut_to_its_window_so_overflow_does_not_grow_with_l
         overflow.append(len(pair.overflowing))
     # The overflowing pieces the tokenizer builds are bounded by the window, not by the texts.
     assert overflow[0] == overflow[1]
+
+
+def test_fast_embedder_uses_prewarmed_env_cache_offline_and_prefers_local(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeEmbedding:
+        def __init__(self, model_name, **kwargs):
+            calls.append((model_name, kwargs))
+            if kwargs.get("cache_dir") == str(tmp_path / "broken-env"):
+                raise ValueError("missing model in prewarmed cache")
+
+        def passage_embed(self, texts, batch_size=32):
+            return [[1.0] * 384 for _ in texts]
+
+    monkeypatch.setattr("fastembed.TextEmbedding", FakeEmbedding)
+
+    local_empty = tmp_path / "empty-models"
+    local_empty.mkdir()
+    prewarmed = tmp_path / "prewarmed-fastembed"
+    prewarmed.mkdir()
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(prewarmed))
+
+    retrieval.FastEmbedder(local_empty).encode(["hello"])
+    assert calls[-1][1]["cache_dir"] == str(prewarmed)
+    assert calls[-1][1]["local_files_only"] is True
+
+    # If the pre-warmed cache misses, fall back to the state-local cache directory.
+    broken = tmp_path / "broken-env"
+    broken.mkdir()
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(broken))
+    retrieval.FastEmbedder(local_empty).encode(["hello"])
+    assert calls[-2][1]["cache_dir"] == str(broken)
+    assert calls[-1][1]["cache_dir"] == str(local_empty)
+    assert "local_files_only" not in calls[-1][1]
+
+    # When state_root/models already caches the embedder, it takes precedence over env cache.
+    local_cached = tmp_path / "populated-models"
+    (local_cached / "models--Qdrant--bge-small-en-v1.5-onnx-Q").mkdir(parents=True)
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(prewarmed))
+    retrieval.FastEmbedder(local_cached).encode(["hello"])
+    assert calls[-1][1]["cache_dir"] == str(local_cached)
+
+
+def test_fast_reranker_uses_prewarmed_hf_cache_offline_and_falls_back(tmp_path, monkeypatch):
+    downloads = []
+    revision = "a" * 40
+    model = "owner/reranker"
+
+    class CrossEncoderDouble:
+        @staticmethod
+        def list_supported_models():
+            return []
+
+        @staticmethod
+        def add_custom_model(**kwargs):
+            pass
+
+        def __init__(self, **kwargs):
+            self.model = SimpleNamespace(tokenizer=reranker_tokenizer())
+
+        def rerank(self, query, documents, batch_size):
+            return [1.0 for _ in documents]
+
+    def fake_download(repo_id, **kwargs):
+        downloads.append((repo_id, kwargs))
+        if kwargs.get("cache_dir") == str(broken_hub):
+            raise RuntimeError("incomplete snapshot")
+        return str(tmp_path)
+
+    hf_home = tmp_path / "hf-home"
+    (hf_home / "hub" / "models--owner--reranker" / "snapshots" / revision).mkdir(parents=True)
+    broken_hub = tmp_path / "broken-hub"
+    (broken_hub / "models--owner--reranker" / "snapshots" / revision).mkdir(parents=True)
+
+    monkeypatch.setattr("fastembed.rerank.cross_encoder.TextCrossEncoder", CrossEncoderDouble)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fake_download)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.setenv("HF_HOME", str(hf_home))
+
+    local_empty = tmp_path / "empty-models"
+    local_empty.mkdir()
+    retrieval.FastEmbedReranker(local_empty, model=model, revision=revision).score("q", ["d"])
+    assert downloads[-1][1]["cache_dir"] == str(hf_home / "hub")
+    assert downloads[-1][1]["local_files_only"] is True
+
+    # Incomplete pre-warmed hub cache falls back to state-local cache directory.
+    monkeypatch.setenv("HF_HUB_CACHE", str(broken_hub))
+    retrieval.FastEmbedReranker(local_empty, model=model, revision=revision).score("q", ["d"])
+    assert downloads[-2][1]["cache_dir"] == str(broken_hub)
+    assert downloads[-1][1]["cache_dir"] == str(local_empty)
+    assert "local_files_only" not in downloads[-1][1]
