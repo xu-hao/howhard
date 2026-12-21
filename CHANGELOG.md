@@ -4,8 +4,10 @@
 
 - **Normalize permissions in the source distribution and wheel (#232).** Both archives
   are built with `flit_core`. Regular files have mode `0644`, or `0755` for an
-  executable script, regardless of umask. The release check refuses members others
-  cannot read and directories others cannot search. The source distribution omits
+  executable script, regardless of umask. The release check refuses unexpected
+  permission bits, mismatches with Git's executable bits or symlink targets, and
+  untracked files in the source distribution or the wheel's Python package. The source
+  distribution omits
   `MANIFEST.in`, `setup.cfg` and the egg-info directory, and the wheel omits
   `top_level.txt`.
 

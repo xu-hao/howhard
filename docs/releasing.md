@@ -16,8 +16,12 @@ upgrade guides archived in the corresponding release tags.
 The `[tool.flit.sdist]` table in `pyproject.toml` selects additional source archive
 files and excludes generated documentation. Both archives store regular files with
 mode `0644`, or `0755` if the owner can execute the file, regardless of build umask.
-`scripts/verify-wheel.py` requires read permission for others on every member and
-search permission for others on directory members.
+Build from a clean Git checkout with the executable bits preserved. Run
+`scripts/verify-wheel.py` from that checkout. It compares packaged files with the
+Git index, including executable bits and symlink targets. Directories and symlinks
+must have stored mode `0755`. Untracked source archive members and untracked wheel members
+under the Python package are refused. Generated distribution metadata is allowed.
+Pass `--archives-only` to check the archives without installing the wheel.
 
 Before release:
 

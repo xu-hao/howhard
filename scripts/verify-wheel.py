@@ -1,11 +1,13 @@
 """Check built artifacts at their packaging boundary, including the version source."""
 
+import argparse
 import ast
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 import configparser
+from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import stat
 import subprocess
 import sys
@@ -29,23 +31,116 @@ def read_checkout_version(root: Path = Path(".")) -> str:
     raise RuntimeError("Could not find string __version__ in src/howhard/__init__.py")
 
 
-def assert_readable_members(path: Path, members: Iterable[tuple[str, int, bool]]) -> None:
+@dataclass(frozen=True)
+class ArchiveEntry:
+    mode: int
+    kind: str
+    target: str | None = None
+
+    def describe(self, show_kind: bool) -> str:
+        if self.kind == "symlink":
+            return f"{self.mode:04o}, symlink to {self.target!r}"
+        return f"{self.mode:04o}, {self.kind}" if show_kind else f"{self.mode:04o}"
+
+
+REGULAR = ArchiveEntry(0o644, "file")
+EXECUTABLE = ArchiveEntry(0o755, "file")
+DIRECTORY = ArchiveEntry(0o755, "directory")
+
+
+def indexed_entries() -> dict[str, ArchiveEntry]:
+    listing = subprocess.check_output(["git", "ls-files", "-s", "-z"])
+    entries = {".": DIRECTORY}
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        metadata, name = record.split(b"\t", 1)
+        mode, object_id, stage = metadata.split()
+        assert stage == b"0", f"Unmerged index entry: {os.fsdecode(name)}"
+        if mode == b"120000":
+            target = subprocess.check_output(["git", "cat-file", "blob", object_id])
+            entry = ArchiveEntry(0o755, "symlink", os.fsdecode(target))
+        elif mode == b"100755":
+            entry = EXECUTABLE
+        elif mode == b"100644":
+            entry = REGULAR
+        else:
+            continue
+        filename = os.fsdecode(name)
+        entries[filename] = entry
+        for parent in PurePosixPath(filename).parents:
+            entries.setdefault(parent.as_posix(), DIRECTORY)
+    return entries
+
+
+def wheel_entries(archive: zipfile.ZipFile) -> Iterator[tuple[str, ArchiveEntry]]:
+    for member in archive.infolist():
+        unix_mode = member.external_attr >> 16
+        mode = stat.S_IMODE(unix_mode)
+        if stat.S_ISLNK(unix_mode):
+            yield member.filename, ArchiveEntry(mode, "symlink", os.fsdecode(archive.read(member)))
+        elif member.is_dir() or stat.S_ISDIR(unix_mode):
+            yield member.filename, ArchiveEntry(mode, "directory")
+        elif stat.S_IFMT(unix_mode) in (0, stat.S_IFREG):
+            yield member.filename, ArchiveEntry(mode, "file")
+        else:
+            yield member.filename, ArchiveEntry(mode, "unsupported type")
+
+
+def sdist_entries(archive: tarfile.TarFile) -> Iterator[tuple[str, ArchiveEntry]]:
+    for member in archive:
+        if member.issym():
+            yield member.name, ArchiveEntry(member.mode, "symlink", member.linkname)
+        elif member.isdir():
+            yield member.name, ArchiveEntry(member.mode, "directory")
+        elif member.isreg():
+            yield member.name, ArchiveEntry(member.mode, "file")
+        else:
+            yield member.name, ArchiveEntry(member.mode, "unsupported type")
+
+
+def expected_wheel_entry(
+    name: str, member: ArchiveEntry, tracked: dict[str, ArchiveEntry], metadata_dir: str,
+) -> ArchiveEntry | None:
+    if name == "howhard" or name.startswith("howhard/"):
+        return tracked.get(f"src/{name}")
+    if name in tracked:
+        return tracked[name]
+    if member.kind == "symlink":
+        return None
+    if member.kind == "directory":
+        return DIRECTORY
+    if name.startswith(f"{metadata_dir}/"):
+        return REGULAR
+    return EXECUTABLE if member.mode & stat.S_IXUSR else REGULAR
+
+
+def assert_archive_members(
+    path: Path,
+    members: Iterable[tuple[str, ArchiveEntry]],
+    expected_entry: Callable[[str, ArchiveEntry], ArchiveEntry | None],
+) -> None:
     offenders = []
-    for name, mode, is_directory in members:
-        required = stat.S_IROTH | stat.S_IXOTH if is_directory else stat.S_IROTH
-        if (mode & required) != required:
-            offenders.append(f"{name} ({stat.S_IMODE(mode):04o})")
-    assert not offenders, f"Files in {path.name} that others cannot read: {', '.join(offenders)}"
+    for name, member in members:
+        lookup_name = name.rstrip("/") if member.kind == "directory" else name
+        expected = expected_entry(lookup_name, member)
+        if member != expected:
+            show_kind = expected is not None and member.kind != expected.kind
+            wanted = expected.describe(show_kind) if expected else "a Git-tracked path"
+            offenders.append(f"{name} (stored {member.describe(show_kind)}, expected {wanted})")
+    assert not offenders, f"Invalid members in {path.name}: {', '.join(offenders)}"
 
 
-def main() -> None:
+def main(*, archives_only: bool = False) -> None:
     expected = read_checkout_version()
+    tracked = indexed_entries()
+    metadata_dir = f"howhard-{expected}.dist-info"
     wheel = Path("dist") / f"howhard-{expected}-py3-none-any.whl"
     with zipfile.ZipFile(wheel) as archive:
-        assert_readable_members(wheel, (
-            (member.filename, member.external_attr >> 16, member.is_dir())
-            for member in archive.infolist()
-        ))
+        assert_archive_members(
+            wheel, wheel_entries(archive),
+            lambda name, member: expected_wheel_entry(name, member, tracked, metadata_dir),
+        )
         names = archive.namelist()
         for resource in ("default_config.toml", "context.toml", "semantic.toml"):
             assert f"howhard/data/{resource}" in names, resource
@@ -55,17 +150,20 @@ def main() -> None:
         for retired in ("cache", "outcomes", "prior", "regression", "gaussian", "transfer"):
             assert f"howhard/{retired}.py" not in names
         assert "howhard/data/default_prior.toml" not in names
-        metadata = archive.read(f"howhard-{expected}.dist-info/METADATA").decode()
+        metadata = archive.read(f"{metadata_dir}/METADATA").decode()
         assert f"Version: {expected}\n" in metadata
         entrypoints = configparser.ConfigParser(delimiters=("=",), interpolation=None, default_section="")
         entrypoints.optionxform = str
-        entrypoints.read_string(archive.read(f"howhard-{expected}.dist-info/entry_points.txt").decode())
+        entrypoints.read_string(archive.read(f"{metadata_dir}/entry_points.txt").decode())
         assert {group: dict(entrypoints[group]) for group in entrypoints.sections()} == {
             "console_scripts": {"howhard": "howhard.cli:main"},
         }
-    sdist = Path("dist") / f"howhard-{expected}.tar.gz"
+    sdist_root = f"howhard-{expected}"
+    sdist = Path("dist") / f"{sdist_root}.tar.gz"
+    expected_sdist = {f"{sdist_root}/{name}": entry for name, entry in tracked.items() if name != "."}
+    expected_sdist.update({sdist_root: DIRECTORY, f"{sdist_root}/PKG-INFO": REGULAR})
     with tarfile.open(sdist) as archive:
-        assert_readable_members(sdist, ((member.name, member.mode, member.isdir()) for member in archive))
+        assert_archive_members(sdist, sdist_entries(archive), lambda name, _: expected_sdist.get(name))
         assert f"howhard-{expected}/tests/conftest.py" in archive.getnames()
         for name in ("receipt.json", "outcomes.jsonl", "native-models.json", "make_fixture.py"):
             assert f"howhard-{expected}/tests/fixtures/decision-v10/{name}" in archive.getnames()
@@ -83,6 +181,10 @@ def main() -> None:
             marketplace = json.load(archive.extractfile(f"howhard-{expected}/{name}"))
             assert marketplace["name"] == "howhard"
             assert [plugin["name"] for plugin in marketplace["plugins"]] == ["howhard"]
+
+    if archives_only:
+        print(f"Verified howhard {expected} source distribution and wheel archive")
+        return
 
     # Exercise an installed wheel outside the source checkout. No editable install or
     # inherited PYTHONPATH can supply its resources or entry point.
@@ -164,4 +266,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archives-only", action="store_true", help="check the archives without installing the wheel")
+    main(archives_only=parser.parse_args().archives_only)

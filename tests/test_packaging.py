@@ -32,9 +32,9 @@ def isolated_environment(tmp_path, **values):
     return {**environment, "HOME": str(home), "TMPDIR": str(temporary), **values}
 
 
-def run(tmp_path, *command, **values):
-    result = subprocess.run(command, cwd=tmp_path, env=isolated_environment(tmp_path, **values),
-                            text=True, capture_output=True, timeout=120)
+def run(tmp_path, *command, cwd=None, umask=-1, **values):
+    result = subprocess.run(command, cwd=cwd or tmp_path, env=isolated_environment(tmp_path, **values),
+                            umask=umask, text=True, capture_output=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     return result
 
@@ -128,16 +128,23 @@ def test_verify_wheel_reads_version_from_checkout_not_installed_metadata(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "private_artifact, member, mode, is_directory",
+    "artifact, member, mode, link_target, expected",
     [
-        pytest.param("wheel", "howhard/private.py", 0o600, False, id="wheel-file"),
-        pytest.param("sdist", "howhard-99.88.77/private.py", 0o600, False, id="sdist-file"),
-        pytest.param("sdist", "howhard-99.88.77/docs", 0o744, True, id="sdist-directory"),
+        pytest.param("wheel", "howhard/worker.py", 0o600, None, "0644", id="private-wheel-file"),
+        pytest.param("sdist", "docs/tracked.md", 0o600, None, "0644", id="private-sdist-file"),
+        pytest.param("sdist", "docs/", 0o744, None, "0755", id="private-sdist-directory"),
+        pytest.param("wheel", "howhard/worker.py", 0o2644, None, "0644", id="setgid"),
+        pytest.param("sdist", "scripts/check", 0o644, None, "0755", id="missing-execute"),
+        pytest.param("wheel", "howhard/worker.py", 0o755, None, "0644", id="unexpected-execute"),
+        pytest.param("wheel", "howhard/editor-backup.py", 0o644, None, "a Git-tracked path", id="untracked-wheel"),
+        pytest.param("sdist", "scripts/backup.pyc", 0o644, None, "a Git-tracked path", id="untracked-sdist"),
+        pytest.param(
+            "sdist", "CLAUDE.md", 0o755, "scripts/check", "0755, symlink to 'docs/tracked.md'",
+            id="wrong-symlink-target",
+        ),
     ],
 )
-def test_release_check_rejects_members_unreadable_by_others(
-    tmp_path, private_artifact, member, mode, is_directory,
-):
+def test_release_check_rejects_invalid_archive_members(tmp_path, artifact, member, mode, link_target, expected):
     version = "99.88.77"
     package = tmp_path / "src/howhard"
     package.mkdir(parents=True)
@@ -154,9 +161,28 @@ def test_release_check_rejects_members_unreadable_by_others(
         f"{metadata}/METADATA": (0o644, f"Version: {version}\n"),
         f"{metadata}/entry_points.txt": (0o644, "[console_scripts]\nhowhard = howhard.cli:main\n"),
     }
-    if private_artifact == "wheel":
+    # Give the release check an index independent of the fixture archives' stored modes.
+    tracked = {
+        "docs/tracked.md": 0o644,
+        "scripts/check": 0o755,
+        "src/howhard/worker.py": 0o644,
+        "src/howhard/worker-script.py": 0o755,
+    }
+    tracked.update({f"src/{name}": 0o644 for name in wheel_files if name.startswith("howhard/")})
+    for name, file_mode in tracked.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        path.chmod(file_mode)
+    (tmp_path / "CLAUDE.md").symlink_to("docs/tracked.md")
+    run(tmp_path, "git", "init", "--quiet", "--template=")
+    run(tmp_path, "git", "-c", "core.filemode=true", "add", "--", "src", "docs", "scripts", "CLAUDE.md")
+
+    if artifact == "wheel":
         wheel_files[member] = (mode, "")
-        wheel_files["howhard/private_script.py"] = (0o700, "")
+        if mode == 0o600:
+            # One diagnostic must include all offending members.
+            wheel_files["howhard/worker-script.py"] = (0o700, "")
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, (file_mode, content) in wheel_files.items():
             info = zipfile.ZipInfo(name)
@@ -164,24 +190,59 @@ def test_release_check_rejects_members_unreadable_by_others(
             info.external_attr = (stat.S_IFREG | file_mode) << 16
             archive.writestr(info, content)
 
-    if private_artifact == "sdist":
+    if artifact == "sdist":
         # This also omits required sdist contents to verify that mode errors come first.
+        is_directory = member.endswith("/")
+        member = f"howhard-{version}/{member.rstrip('/')}"
         with tarfile.open(sdist, "w:gz") as archive:
             info = tarfile.TarInfo(member)
             info.type = tarfile.DIRTYPE if is_directory else tarfile.REGTYPE
             info.mode = mode
+            if link_target is not None:
+                info.type = tarfile.SYMTYPE
+                info.linkname = link_target
             archive.addfile(info)
 
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/verify-wheel.py")],
         cwd=tmp_path, env=isolated_environment(tmp_path), text=True, capture_output=True, timeout=10,
     )
-    artifact = wheel if private_artifact == "wheel" else sdist
-    offenders = f"{member} ({mode:04o})"
-    if private_artifact == "wheel":
-        offenders += ", howhard/private_script.py (0700)"
+    archive_name = wheel.name if artifact == "wheel" else sdist.name
+    stored = f"{mode:04o}" if link_target is None else f"{mode:04o}, symlink to {link_target!r}"
+    offenders = f"{member} (stored {stored}, expected {expected})"
+    if artifact == "wheel" and mode == 0o600:
+        offenders += ", howhard/worker-script.py (stored 0700, expected 0755)"
     assert result.returncode != 0, result.stdout + result.stderr
     assert (
-        f"AssertionError: Files in {artifact.name} that others cannot read: {offenders}"
+        f"AssertionError: Invalid members in {archive_name}: {offenders}"
         in result.stderr.splitlines()
     ), result.stdout + result.stderr
+
+
+def test_release_build_matches_git_modes_under_restrictive_umask(tmp_path):
+    if not (ROOT / ".git").exists():
+        pytest.skip("The committed build fixture requires a Git checkout")
+    source = tmp_path / "checkout"
+    run(tmp_path, "git", "clone", "--quiet", "--no-local", str(ROOT), str(source), umask=0o077)
+    tracked = {}
+    listing = run(tmp_path, "git", "ls-files", "-s", "-z", cwd=source).stdout
+    for entry in listing.rstrip("\0").split("\0"):
+        fields, name = entry.split("\t", 1)
+        git_mode = fields.split()[0]
+        tracked[name] = 0o755 if git_mode in {"100755", "120000"} else 0o644
+        if git_mode != "120000":
+            assert stat.S_IMODE((source / name).stat().st_mode) == tracked[name] & 0o700
+
+    run(tmp_path, sys.executable, "-m", "build", "--no-isolation", cwd=source, umask=0o077)
+    run(tmp_path, sys.executable, "scripts/verify-wheel.py", "--archives-only", cwd=source, umask=0o077)
+    [wheel] = (source / "dist").glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        for info in archive.infolist():
+            expected = tracked[f"src/{info.filename}"] if info.filename.startswith("howhard/") else 0o644
+            assert stat.S_IMODE(info.external_attr >> 16) == expected, info.filename
+    [sdist] = (source / "dist").glob("*.tar.gz")
+    with tarfile.open(sdist) as archive:
+        for info in archive:
+            name = info.name.partition("/")[2]
+            expected = 0o755 if info.isdir() else 0o644 if name == "PKG-INFO" else tracked[name]
+            assert info.mode == expected, info.name
