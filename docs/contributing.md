@@ -14,8 +14,12 @@ python -m venv .venv
 agc run --label "howhard tests" --resource cpu=1 -- .venv/bin/python -m pytest
 ```
 
-Use the local AGCoord installation for checks and declare resources. Do not submit nested
-coordinator commands from admitted jobs. Tests use synthetic configs and log files in
+Use the local AGCoord installation for checks and declare resources. `.agcoord/overflow.json`
+and `.agcoord/Dockerfile` declare the Python 3.12 toolchain image (with pre-warmed
+embedding and reranker model caches) so portable `agc run` checks can overflow without
+a host virtual environment, while `[gate]` keeps `no_overflow = true` in `agcoord.toml`
+for `scripts/check`. Do not submit nested coordinator commands from admitted jobs. Tests
+use synthetic configs and log files in
 their own temporary directories, exercise public behavior, and own all state they create.
 Selection tests use fixed seeds and explicit fixture forecasts; never spend provider tokens in checks.
 Limit BLAS to the granted CPU count when running numerical checks.

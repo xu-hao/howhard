@@ -297,7 +297,9 @@ at most eight memory forecasts are accepted.
 ## Local operation and validation
 
 No server, container or project configuration is needed. Larger-corpus search loads
-the models lazily, downloading weights under the state root's `models/` directory.
+the models lazily, downloading weights under the state root's `models/` directory
+(or reading a pre-warmed offline copy from `FASTEMBED_CACHE_PATH`, `HF_HUB_CACHE`,
+or `HF_HOME` when the local directory has none yet).
 Keep the pipeline alive in a long-running Python integration to reuse loaded models;
 separate CLI processes reload them from the local cache. The ordinary install uses
 ONNX Runtime and requires neither PyTorch nor Sentence Transformers. Optional Qwen
