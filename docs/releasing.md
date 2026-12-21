@@ -14,14 +14,19 @@ upgrade guides archived in the corresponding release tags.
 
 `flit_core` includes the Python package and its data in both distributions.
 The `[tool.flit.sdist]` table in `pyproject.toml` selects additional source archive
-files and excludes generated documentation. Both archives store regular files with
-mode `0644`, or `0755` if the owner can execute the file, regardless of build umask.
+files and excludes generated documentation. Both archives normalize permission bits
+to `0644`, or `0755` if the owner can execute the file, regardless of build umask,
+but `flit_core` preserves setuid, setgid and sticky bits (for example, a `02600` file
+is stored as `02644`). `scripts/verify-wheel.py` refuses those special bits; if it
+does, clear them in the checkout (for example, `chmod u-s,g-s,o-t <path>`) or rebuild
+from a clean checkout without them, then rerun the build and verifier.
 Build from a clean Git checkout with the executable bits preserved. Run
-`scripts/verify-wheel.py` from that checkout. It compares packaged files with the
-Git index, including executable bits and symlink targets. Directories and symlinks
-must have stored mode `0755`. Untracked source archive members and untracked wheel members
-under the Python package are refused. Generated distribution metadata is allowed.
-Pass `--archives-only` to check the archives without installing the wheel.
+`scripts/verify-wheel.py` from that checkout. It requires normalized relative POSIX
+member names and compares packaged files with the Git index, including executable bits
+and symlink targets. Directories and symlinks must have stored mode `0755`. Untracked
+source archive members and untracked wheel members under the Python package are refused.
+Generated distribution metadata is allowed. Pass `--archives-only` to check the archives
+without installing the wheel.
 
 Before release:
 

@@ -4,6 +4,7 @@ Builds and renders run on disposable copies under tmp_path, with no network, and
 stand in for the native plugin clients.
 """
 
+import io
 import json
 import os
 from pathlib import Path
@@ -127,33 +128,10 @@ def test_verify_wheel_reads_version_from_checkout_not_installed_metadata(tmp_pat
     assert module.read_checkout_version(ROOT) == __import__("howhard").__version__
 
 
-@pytest.mark.parametrize(
-    "artifact, member, mode, link_target, expected",
-    [
-        pytest.param("wheel", "howhard/worker.py", 0o600, None, "0644", id="private-wheel-file"),
-        pytest.param("sdist", "docs/tracked.md", 0o600, None, "0644", id="private-sdist-file"),
-        pytest.param("sdist", "docs/", 0o744, None, "0755", id="private-sdist-directory"),
-        pytest.param("wheel", "howhard/worker.py", 0o2644, None, "0644", id="setgid"),
-        pytest.param("sdist", "scripts/check", 0o644, None, "0755", id="missing-execute"),
-        pytest.param("wheel", "howhard/worker.py", 0o755, None, "0644", id="unexpected-execute"),
-        pytest.param("wheel", "howhard/editor-backup.py", 0o644, None, "a Git-tracked path", id="untracked-wheel"),
-        pytest.param("sdist", "scripts/backup.pyc", 0o644, None, "a Git-tracked path", id="untracked-sdist"),
-        pytest.param(
-            "sdist", "CLAUDE.md", 0o755, "scripts/check", "0755, symlink to 'docs/tracked.md'",
-            id="wrong-symlink-target",
-        ),
-    ],
-)
-def test_release_check_rejects_invalid_archive_members(tmp_path, artifact, member, mode, link_target, expected):
-    version = "99.88.77"
-    package = tmp_path / "src/howhard"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
-    dist = tmp_path / "dist"
-    dist.mkdir()
-    wheel = dist / f"howhard-{version}-py3-none-any.whl"
-    sdist = dist / f"howhard-{version}.tar.gz"
+def _write_release_fixture(tmp_path, version="99.88.77"):
+    """Create a Git-indexed checkout and matching valid wheel and sdist inputs."""
     metadata = f"howhard-{version}.dist-info"
+    sdist_root = f"howhard-{version}"
     wheel_files = {
         "howhard/data/default_config.toml": (0o644, ""),
         "howhard/data/context.toml": (0o644, ""),
@@ -161,54 +139,193 @@ def test_release_check_rejects_invalid_archive_members(tmp_path, artifact, membe
         f"{metadata}/METADATA": (0o644, f"Version: {version}\n"),
         f"{metadata}/entry_points.txt": (0o644, "[console_scripts]\nhowhard = howhard.cli:main\n"),
     }
+    manifest = json.dumps({"name": "howhard", "version": version})
+    marketplace = json.dumps({"name": "howhard", "plugins": [{"name": "howhard"}]})
     # Give the release check an index independent of the fixture archives' stored modes.
     tracked = {
-        "docs/tracked.md": 0o644,
-        "scripts/check": 0o755,
-        "src/howhard/worker.py": 0o644,
-        "src/howhard/worker-script.py": 0o755,
+        "docs/tracked.md": (0o644, ""),
+        "scripts/check": (0o755, ""),
+        "scripts/migrate-payloads.py": (0o755, ""),
+        "src/howhard/__init__.py": (0o644, f'__version__ = "{version}"\n'),
+        "src/howhard/worker.py": (0o644, ""),
+        "src/howhard/worker-script.py": (0o755, ""),
+        "tests/conftest.py": (0o644, ""),
+        "tests/fixtures/decision-v10/receipt.json": (0o644, ""),
+        "tests/fixtures/decision-v10/outcomes.jsonl": (0o644, ""),
+        "tests/fixtures/decision-v10/native-models.json": (0o644, ""),
+        "tests/fixtures/decision-v10/make_fixture.py": (0o644, ""),
+        "AGENTS.snippet.md": (0o644, ""),
+        "benchmarks/__init__.py": (0o644, ""),
+        "benchmarks/rule_retrieval.py": (0o644, ""),
+        "benchmarks/bench_rule_retrieval.py": (0o644, ""),
+        "benchmarks/rule_cases.json": (0o644, ""),
+        "skills/howhard/SKILL.md": (0o644, ""),
+        "skills/howhard/references/hosts.md": (0o644, ""),
+        "skills/howhard/references/workflow.md": (0o644, ""),
+        "skills/howhard/references/accounting.md": (0o644, ""),
+        "skills/attribute-failure/SKILL.md": (0o644, ""),
+        "plugin.json": (0o644, manifest),
+        ".claude-plugin/plugin.json": (0o644, manifest),
+        ".antigravity-plugin/plugin.json": (0o644, manifest),
+        ".agents/plugins/marketplace.json": (0o644, marketplace),
+        ".claude-plugin/marketplace.json": (0o644, marketplace),
     }
-    tracked.update({f"src/{name}": 0o644 for name in wheel_files if name.startswith("howhard/")})
-    for name, file_mode in tracked.items():
+    tracked.update({f"src/{name}": (0o644, "") for name in wheel_files if name.startswith("howhard/")})
+    for name, (file_mode, content) in tracked.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+        path.write_text(content, encoding="utf-8")
         path.chmod(file_mode)
     (tmp_path / "CLAUDE.md").symlink_to("docs/tracked.md")
     run(tmp_path, "git", "init", "--quiet", "--template=")
-    run(tmp_path, "git", "-c", "core.filemode=true", "add", "--", "src", "docs", "scripts", "CLAUDE.md")
+    run(
+        tmp_path, "git", "-c", "core.filemode=true", "add", "--",
+        "src", "docs", "scripts", "tests", "AGENTS.snippet.md", "benchmarks", "skills",
+        "plugin.json", ".claude-plugin", ".antigravity-plugin", ".agents", "CLAUDE.md",
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    return dist / f"howhard-{version}-py3-none-any.whl", dist / f"{sdist_root}.tar.gz", wheel_files, tracked
 
-    if artifact == "wheel":
-        wheel_files[member] = (mode, "")
-        if mode == 0o600:
-            # One diagnostic must include all offending members.
-            wheel_files["howhard/worker-script.py"] = (0o700, "")
+
+def _write_valid_sdist(sdist, version, tracked):
+    sdist_root = f"howhard-{version}"
+    directories = {sdist_root}
+    for name in tracked:
+        parent = Path(name).parent
+        while parent != Path("."):
+            directories.add(f"{sdist_root}/{parent.as_posix()}")
+            parent = parent.parent
+    with tarfile.open(sdist, "w:gz") as archive:
+        for directory in sorted(directories):
+            info = tarfile.TarInfo(directory)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            archive.addfile(info)
+        for name, (file_mode, content) in sorted(tracked.items()):
+            data = content.encode("utf-8")
+            info = tarfile.TarInfo(f"{sdist_root}/{name}")
+            info.type = tarfile.REGTYPE
+            info.mode = file_mode
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        link = tarfile.TarInfo(f"{sdist_root}/CLAUDE.md")
+        link.type = tarfile.SYMTYPE
+        link.mode = 0o755
+        link.linkname = "docs/tracked.md"
+        archive.addfile(link)
+        pkg_info = tarfile.TarInfo(f"{sdist_root}/PKG-INFO")
+        pkg_info.type = tarfile.REGTYPE
+        pkg_info.mode = 0o644
+        archive.addfile(pkg_info, io.BytesIO())
+
+
+def _write_wheel(wheel, wheel_files, *, extra=None):
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, (file_mode, content) in wheel_files.items():
             info = zipfile.ZipInfo(name)
             info.create_system = 3  # Unix
             info.external_attr = (stat.S_IFREG | file_mode) << 16
             archive.writestr(info, content)
+        if extra is not None:
+            name, file_mode, member_kind, link_target = extra
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3  # Unix
+            type_bits = {
+                "file": stat.S_IFREG,
+                "directory": stat.S_IFDIR,
+                "symlink": stat.S_IFLNK,
+                "fifo": stat.S_IFIFO,
+            }[member_kind]
+            info.external_attr = (type_bits | file_mode) << 16
+            archive.writestr(info, "" if link_target is None else link_target)
+
+
+def test_release_check_accepts_valid_fixture_archives(tmp_path):
+    version = "99.88.77"
+    wheel, sdist, wheel_files, tracked = _write_release_fixture(tmp_path, version)
+    _write_wheel(wheel, wheel_files)
+    _write_valid_sdist(sdist, version, tracked)
+    run(tmp_path, sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only")
+
+
+@pytest.mark.parametrize(
+    "artifact, member, mode, member_kind, link_target, expected",
+    [
+        pytest.param("wheel", "howhard/worker.py", 0o600, "file", None, "0644", id="private-wheel-file"),
+        pytest.param("sdist", "howhard-99.88.77/docs/tracked.md", 0o600, "file", None, "0644", id="private-sdist-file"),
+        pytest.param("sdist", "howhard-99.88.77/docs", 0o744, "directory", None, "0755", id="private-sdist-directory"),
+        pytest.param("wheel", "howhard/worker.py", 0o2644, "file", None, "0644", id="setgid"),
+        pytest.param("sdist", "howhard-99.88.77/scripts/check", 0o644, "file", None, "0755", id="missing-execute"),
+        pytest.param("wheel", "howhard/worker.py", 0o755, "file", None, "0644", id="unexpected-execute"),
+        pytest.param("wheel", "howhard/editor-backup.py", 0o644, "file", None, "a Git-tracked path", id="untracked-wheel"),
+        pytest.param("sdist", "howhard-99.88.77/scripts/backup.pyc", 0o644, "file", None, "a Git-tracked path", id="untracked-sdist"),
+        pytest.param(
+            "sdist", "howhard-99.88.77/CLAUDE.md", 0o755, "symlink", "scripts/check",
+            "0755, symlink to 'docs/tracked.md'", id="wrong-symlink-target",
+        ),
+        pytest.param("wheel", "howhard/pipe", 0o644, "fifo", None, "a Git-tracked path", id="untracked-wheel-fifo"),
+        pytest.param("sdist", "howhard-99.88.77/scripts/pipe", 0o644, "fifo", None, "a Git-tracked path", id="untracked-sdist-fifo"),
+        pytest.param("wheel", "./howhard/evil.py", 0o644, "file", None, "a normalized relative POSIX path", id="dot-segment-wheel"),
+        pytest.param("wheel", "./outside.py", 0o644, "file", None, "a normalized relative POSIX path", id="dot-segment-wheel-outside"),
+        pytest.param("wheel", "howhard/../evil.py", 0o644, "file", None, "a normalized relative POSIX path", id="parent-segment-wheel"),
+        pytest.param("wheel", "/howhard/evil.py", 0o644, "file", None, "a normalized relative POSIX path", id="absolute-wheel"),
+        pytest.param("wheel", "howhard\\evil.py", 0o644, "file", None, "a normalized relative POSIX path", id="backslash-wheel"),
+        pytest.param("wheel", "howhard//evil.py", 0o644, "file", None, "a normalized relative POSIX path", id="empty-segment-wheel"),
+        pytest.param("wheel", "howhard//", 0o755, "directory", None, "a normalized relative POSIX path", id="empty-segment-wheel-directory"),
+        pytest.param("wheel", "./", 0o755, "directory", None, "a normalized relative POSIX path", id="dot-wheel-directory"),
+        pytest.param("sdist", "howhard-99.88.77/./docs/tracked.md", 0o644, "file", None, "a normalized relative POSIX path", id="dot-segment-sdist"),
+        pytest.param("sdist", "howhard-99.88.77/docs/../scripts/check", 0o755, "file", None, "a normalized relative POSIX path", id="parent-segment-sdist"),
+        pytest.param("sdist", "/howhard-99.88.77/docs/tracked.md", 0o644, "file", None, "a normalized relative POSIX path", id="absolute-sdist"),
+        pytest.param("sdist", "howhard-99.88.77/docs\\tracked.md", 0o644, "file", None, "a normalized relative POSIX path", id="backslash-sdist"),
+        pytest.param("sdist", "howhard-99.88.77/docs//tracked.md", 0o644, "file", None, "a normalized relative POSIX path", id="empty-segment-sdist"),
+        pytest.param("sdist", "howhard-99.88.77/docs//", 0o755, "directory", None, "a normalized relative POSIX path", id="empty-segment-sdist-directory"),
+    ],
+)
+def test_release_check_rejects_invalid_archive_members(
+    tmp_path, artifact, member, mode, member_kind, link_target, expected,
+):
+    version = "99.88.77"
+    wheel, sdist, wheel_files, tracked = _write_release_fixture(tmp_path, version)
+
+    extra = None
+    if artifact == "wheel":
+        if member_kind == "file":
+            wheel_files[member] = (mode, "")
+        else:
+            extra = (member, mode, member_kind, link_target)
+        if mode == 0o600:
+            # One diagnostic must include all offending members.
+            wheel_files["howhard/worker-script.py"] = (0o700, "")
+        _write_valid_sdist(sdist, version, tracked)
+    _write_wheel(wheel, wheel_files, extra=extra)
 
     if artifact == "sdist":
-        # This also omits required sdist contents to verify that mode errors come first.
-        is_directory = member.endswith("/")
-        member = f"howhard-{version}/{member.rstrip('/')}"
+        # This also omits required sdist contents to verify that member errors come first.
         with tarfile.open(sdist, "w:gz") as archive:
             info = tarfile.TarInfo(member)
-            info.type = tarfile.DIRTYPE if is_directory else tarfile.REGTYPE
+            info.type = {
+                "file": tarfile.REGTYPE,
+                "directory": tarfile.DIRTYPE,
+                "symlink": tarfile.SYMTYPE,
+                "fifo": tarfile.FIFOTYPE,
+            }[member_kind]
             info.mode = mode
             if link_target is not None:
-                info.type = tarfile.SYMTYPE
                 info.linkname = link_target
             archive.addfile(info)
 
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/verify-wheel.py")],
+        [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
         cwd=tmp_path, env=isolated_environment(tmp_path), text=True, capture_output=True, timeout=10,
     )
     archive_name = wheel.name if artifact == "wheel" else sdist.name
-    stored = f"{mode:04o}" if link_target is None else f"{mode:04o}, symlink to {link_target!r}"
+    if member_kind == "symlink":
+        stored = f"{mode:04o}, symlink to {link_target!r}"
+    elif member_kind == "fifo":
+        stored = f"{mode:04o}, unsupported type"
+    else:
+        stored = f"{mode:04o}"
     offenders = f"{member} (stored {stored}, expected {expected})"
     if artifact == "wheel" and mode == 0o600:
         offenders += ", howhard/worker-script.py (stored 0700, expected 0755)"

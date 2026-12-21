@@ -115,6 +115,16 @@ def expected_wheel_entry(
     return EXECUTABLE if member.mode & stat.S_IXUSR else REGULAR
 
 
+def is_normalized_relative_posix_path(name: str, *, is_directory: bool) -> bool:
+    if not name or "\\" in name or name.startswith("/"):
+        return False
+    if is_directory and name.endswith("/"):
+        name = name[:-1]
+        if not name:
+            return False
+    return all(part not in {"", ".", ".."} for part in name.split("/"))
+
+
 def assert_archive_members(
     path: Path,
     members: Iterable[tuple[str, ArchiveEntry]],
@@ -122,10 +132,17 @@ def assert_archive_members(
 ) -> None:
     offenders = []
     for name, member in members:
-        lookup_name = name.rstrip("/") if member.kind == "directory" else name
+        is_directory = member.kind == "directory"
+        if not is_normalized_relative_posix_path(name, is_directory=is_directory):
+            show_kind = member.kind == "unsupported type"
+            offenders.append(
+                f"{name} (stored {member.describe(show_kind)}, expected a normalized relative POSIX path)"
+            )
+            continue
+        lookup_name = name.removesuffix("/") if is_directory else name
         expected = expected_entry(lookup_name, member)
         if member != expected:
-            show_kind = expected is not None and member.kind != expected.kind
+            show_kind = member.kind == "unsupported type" or (expected is not None and member.kind != expected.kind)
             wanted = expected.describe(show_kind) if expected else "a Git-tracked path"
             offenders.append(f"{name} (stored {member.describe(show_kind)}, expected {wanted})")
     assert not offenders, f"Invalid members in {path.name}: {', '.join(offenders)}"
