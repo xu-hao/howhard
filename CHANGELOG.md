@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Normalize permissions in the source distribution and wheel (#232).** Both archives
+  are built with `flit_core`. Regular files have mode `0644`, or `0755` for an
+  executable script, regardless of umask. The release check refuses unexpected
+  permission bits, mismatches with Git's executable bits or symlink targets, and
+  untracked files in the source distribution or the wheel's Python package. The source
+  distribution omits
+  `MANIFEST.in`, `setup.cfg` and the egg-info directory, and the wheel omits
+  `top_level.txt`.
+
 ## 7.3.2 — 2026-12-15
 
 A patch release: memory-phase reader requests and historical evidence rows now receive
