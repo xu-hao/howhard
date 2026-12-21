@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["flit_core>=3.12,<4"]
+build-backend = "flit_core.buildapi"
 
 [project]
 name = "howhard"
@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = ["numpy>=1.24", "fastembed==0.9.1", "usearch>=2.21,<3", "zstandard>=0.23"]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "build", "setuptools>=77", "pytest-probability==0.3.1"]
+test = ["pytest>=8", "build", "flit_core>=3.12,<4", "pytest-probability==0.3.1"]
 docs = ["sphinx>=8", "myst-parser>=4", "furo"]
 bench = ["pytest-probability==0.3.1", "fastembed==0.9.1"]
 qwen = ["sentence-transformers>=5.4,<7"]
@@ -24,14 +24,30 @@ Repository = "https://github.com/xu-hao/howhard"
 Issues = "https://github.com/xu-hao/howhard/issues"
 Changelog = "https://github.com/xu-hao/howhard/blob/main/CHANGELOG.md"
 
-[tool.setuptools.dynamic]
-version = {attr = "howhard.__version__"}
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-howhard = ["data/*.toml"]
+[tool.flit.sdist]
+include = [
+    "AGENTS.md",
+    "AGENTS.snippet.md",
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    ".readthedocs.yaml",
+    "plugin.json",
+    ".agents/plugins/marketplace.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    ".antigravity-plugin/plugin.json",
+    "docs/**/*.md",
+    "docs/**/*.py",
+    "docs/**/*.txt",
+    "scripts/",
+    "skills/**/*.md",
+    "tests/**/*.py",
+    "tests/**/*.json",
+    "tests/**/*.jsonl",
+    "benchmarks/**/*.py",
+    "benchmarks/**/*.json",
+]
+exclude = ["docs/_build/", "scripts/**/__pycache__/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

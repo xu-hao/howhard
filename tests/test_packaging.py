@@ -8,16 +8,18 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 from xml.etree import ElementTree
+import zipfile
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SNIPPET = "AGENTS.snippet.md"
-SDIST_INPUTS = ("pyproject.toml", "MANIFEST.in", "README.md", SNIPPET, "docs/skills.md")
+SDIST_INPUTS = ("pyproject.toml", "README.md", SNIPPET, "docs/skills.md")
 
 
 def isolated_environment(tmp_path, **values):
@@ -123,3 +125,63 @@ def test_verify_wheel_reads_version_from_checkout_not_installed_metadata(tmp_pat
     (fake_pkg / "__init__.py").write_text('__version__ = "99.88.77"\n', encoding="utf-8")
     assert module.read_checkout_version(tmp_path) == "99.88.77"
     assert module.read_checkout_version(ROOT) == __import__("howhard").__version__
+
+
+@pytest.mark.parametrize(
+    "private_artifact, member, mode, is_directory",
+    [
+        pytest.param("wheel", "howhard/private.py", 0o600, False, id="wheel-file"),
+        pytest.param("sdist", "howhard-99.88.77/private.py", 0o600, False, id="sdist-file"),
+        pytest.param("sdist", "howhard-99.88.77/docs", 0o744, True, id="sdist-directory"),
+    ],
+)
+def test_release_check_rejects_members_unreadable_by_others(
+    tmp_path, private_artifact, member, mode, is_directory,
+):
+    version = "99.88.77"
+    package = tmp_path / "src/howhard"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = dist / f"howhard-{version}-py3-none-any.whl"
+    sdist = dist / f"howhard-{version}.tar.gz"
+    metadata = f"howhard-{version}.dist-info"
+    wheel_files = {
+        "howhard/data/default_config.toml": (0o644, ""),
+        "howhard/data/context.toml": (0o644, ""),
+        "howhard/data/semantic.toml": (0o644, ""),
+        f"{metadata}/METADATA": (0o644, f"Version: {version}\n"),
+        f"{metadata}/entry_points.txt": (0o644, "[console_scripts]\nhowhard = howhard.cli:main\n"),
+    }
+    if private_artifact == "wheel":
+        wheel_files[member] = (mode, "")
+        wheel_files["howhard/private_script.py"] = (0o700, "")
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, (file_mode, content) in wheel_files.items():
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3  # Unix
+            info.external_attr = (stat.S_IFREG | file_mode) << 16
+            archive.writestr(info, content)
+
+    if private_artifact == "sdist":
+        # This also omits required sdist contents to verify that mode errors come first.
+        with tarfile.open(sdist, "w:gz") as archive:
+            info = tarfile.TarInfo(member)
+            info.type = tarfile.DIRTYPE if is_directory else tarfile.REGTYPE
+            info.mode = mode
+            archive.addfile(info)
+
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/verify-wheel.py")],
+        cwd=tmp_path, env=isolated_environment(tmp_path), text=True, capture_output=True, timeout=10,
+    )
+    artifact = wheel if private_artifact == "wheel" else sdist
+    offenders = f"{member} ({mode:04o})"
+    if private_artifact == "wheel":
+        offenders += ", howhard/private_script.py (0700)"
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert (
+        f"AssertionError: Files in {artifact.name} that others cannot read: {offenders}"
+        in result.stderr.splitlines()
+    ), result.stdout + result.stderr

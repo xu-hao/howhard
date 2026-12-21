@@ -1,7 +1,7 @@
 # Packaging and release
 
 The distribution, Python package and console command are all `howhard`. The version's
-single source is `src/howhard/__init__.py`; setuptools reads it dynamically, `--version`
+single source is `src/howhard/__init__.py`. `flit_core` reads it dynamically, `--version`
 prints it, and Sphinx uses the same value. Use stable `MAJOR.MINOR.PATCH` versions.
 Increment the patch for compatible fixes, the minor for compatible additions, and the
 major for incompatible public interfaces. While below 1.0, document any incompatible
@@ -11,6 +11,13 @@ in sync with that Python version; distribution validation checks them in the sou
 The [model and storage contracts](reference.md) define current protocol and selection
 compatibility. The [changelog](changelog.md) retains release history and links to
 upgrade guides archived in the corresponding release tags.
+
+`flit_core` includes the Python package and its data in both distributions.
+The `[tool.flit.sdist]` table in `pyproject.toml` selects additional source archive
+files and excludes generated documentation. Both archives store regular files with
+mode `0644`, or `0755` if the owner can execute the file, regardless of build umask.
+`scripts/verify-wheel.py` requires read permission for others on every member and
+search permission for others on directory members.
 
 Before release:
 

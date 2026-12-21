@@ -1,14 +1,18 @@
 """Check built artifacts at their packaging boundary, including the version source."""
 
 import ast
+from collections.abc import Iterable
+import configparser
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import zipfile
+
 
 def read_checkout_version(root: Path = Path(".")) -> str:
     """Read ``__version__`` directly from ``src/howhard/__init__.py`` in the checkout."""
@@ -25,10 +29,23 @@ def read_checkout_version(root: Path = Path(".")) -> str:
     raise RuntimeError("Could not find string __version__ in src/howhard/__init__.py")
 
 
+def assert_readable_members(path: Path, members: Iterable[tuple[str, int, bool]]) -> None:
+    offenders = []
+    for name, mode, is_directory in members:
+        required = stat.S_IROTH | stat.S_IXOTH if is_directory else stat.S_IROTH
+        if (mode & required) != required:
+            offenders.append(f"{name} ({stat.S_IMODE(mode):04o})")
+    assert not offenders, f"Files in {path.name} that others cannot read: {', '.join(offenders)}"
+
+
 def main() -> None:
     expected = read_checkout_version()
     wheel = Path("dist") / f"howhard-{expected}-py3-none-any.whl"
     with zipfile.ZipFile(wheel) as archive:
+        assert_readable_members(wheel, (
+            (member.filename, member.external_attr >> 16, member.is_dir())
+            for member in archive.infolist()
+        ))
         names = archive.namelist()
         for resource in ("default_config.toml", "context.toml", "semantic.toml"):
             assert f"howhard/data/{resource}" in names, resource
@@ -40,10 +57,15 @@ def main() -> None:
         assert "howhard/data/default_prior.toml" not in names
         metadata = archive.read(f"howhard-{expected}.dist-info/METADATA").decode()
         assert f"Version: {expected}\n" in metadata
-        entrypoints = archive.read(f"howhard-{expected}.dist-info/entry_points.txt").decode()
-        assert "howhard = howhard.cli:main" in entrypoints
+        entrypoints = configparser.ConfigParser(delimiters=("=",), interpolation=None, default_section="")
+        entrypoints.optionxform = str
+        entrypoints.read_string(archive.read(f"howhard-{expected}.dist-info/entry_points.txt").decode())
+        assert {group: dict(entrypoints[group]) for group in entrypoints.sections()} == {
+            "console_scripts": {"howhard": "howhard.cli:main"},
+        }
     sdist = Path("dist") / f"howhard-{expected}.tar.gz"
     with tarfile.open(sdist) as archive:
+        assert_readable_members(sdist, ((member.name, member.mode, member.isdir()) for member in archive))
         assert f"howhard-{expected}/tests/conftest.py" in archive.getnames()
         for name in ("receipt.json", "outcomes.jsonl", "native-models.json", "make_fixture.py"):
             assert f"howhard-{expected}/tests/fixtures/decision-v10/{name}" in archive.getnames()
