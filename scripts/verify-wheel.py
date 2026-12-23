@@ -181,6 +181,7 @@ def main(*, archives_only: bool = False) -> None:
     expected = read_checkout_version()
     tracked = indexed_entries()
     metadata_dir = f"howhard-{expected}.dist-info"
+    license_text = Path("LICENSE").read_bytes()
     wheel = Path("dist") / f"howhard-{expected}-py3-none-any.whl"
     with zipfile.ZipFile(wheel) as archive:
         assert_archive_members(
@@ -198,6 +199,10 @@ def main(*, archives_only: bool = False) -> None:
         assert "howhard/data/default_prior.toml" not in names
         metadata = archive.read(f"{metadata_dir}/METADATA").decode()
         assert f"Version: {expected}\n" in metadata
+        assert "License-Expression: MIT\n" in metadata, "The wheel metadata does not declare the MIT license"
+        license_name = f"{metadata_dir}/licenses/LICENSE"
+        assert license_name in names, "LICENSE is missing from the wheel"
+        assert archive.read(license_name) == license_text, "LICENSE in the wheel differs from the checkout"
         entrypoints = configparser.ConfigParser(delimiters=("=",), interpolation=None, default_section="")
         entrypoints.optionxform = str
         entrypoints.read_string(archive.read(f"{metadata_dir}/entry_points.txt").decode())
@@ -215,6 +220,7 @@ def main(*, archives_only: bool = False) -> None:
             assert f"howhard-{expected}/tests/fixtures/decision-v10/{name}" in archive.getnames()
         assert f"howhard-{expected}/scripts/migrate-payloads.py" in archive.getnames()
         assert f"howhard-{expected}/AGENTS.snippet.md" in archive.getnames()
+        assert f"howhard-{expected}/LICENSE" in archive.getnames(), "LICENSE is missing from the source distribution"
         for name in ("__init__.py", "rule_retrieval.py", "bench_rule_retrieval.py", "rule_cases.json"):
             assert f"howhard-{expected}/benchmarks/{name}" in archive.getnames()
         for name in ("SKILL.md", "references/hosts.md", "references/workflow.md", "references/accounting.md"):
@@ -223,6 +229,7 @@ def main(*, archives_only: bool = False) -> None:
         for name in ("plugin.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
             manifest = json.load(archive.extractfile(f"howhard-{expected}/{name}"))
             assert manifest["name"] == "howhard" and manifest["version"] == expected
+            assert manifest.get("license") == "MIT", f"{name} does not declare the MIT license"
         for name in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"):
             marketplace = json.load(archive.extractfile(f"howhard-{expected}/{name}"))
             assert marketplace["name"] == "howhard"

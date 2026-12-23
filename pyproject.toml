@@ -7,6 +7,8 @@ name = "howhard"
 dynamic = ["version"]
 description = "Choose an agent's model and reasoning effort, and learn from outcomes."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24", "fastembed==0.9.1", "usearch>=2.21,<3", "zstandard>=0.23"]
 

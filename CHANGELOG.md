@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **License howhard under MIT (#236).** Add `LICENSE`, declare MIT in the package metadata and
+  in the portable, Claude Code and Antigravity plugin manifests, and make the release check
+  refuse archives that lack the license text or the declaration.
 - **Declare AGCoord overflow toolchain image (#234).** Add `.agcoord/overflow.json` and
   `.agcoord/Dockerfile` with Python 3.12, `howhard` runtime/test/docs dependencies, and
   pre-warmed embedding and reranker model caches, and allow overflow by default for
