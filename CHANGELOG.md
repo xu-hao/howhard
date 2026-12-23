@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 7.3.3 — 2026-12-23
+
+A patch release: howhard is now licensed under MIT, and both distributions store the same
+file modes wherever they are built. It is fully compatible with 7.1.0–7.3.2 stores,
+receipts, and inference caches.
 
 - **License howhard under MIT (#236).** Add `LICENSE`, declare MIT in the package metadata and
   in the portable, Claude Code and Antigravity plugin manifests, and make the release check
@@ -8,7 +12,9 @@
 - **Declare AGCoord overflow toolchain image (#234).** Add `.agcoord/overflow.json` and
   `.agcoord/Dockerfile` with Python 3.12, `howhard` runtime/test/docs dependencies, and
   pre-warmed embedding and reranker model caches, and allow overflow by default for
-  `[run]` in `agcoord.toml` while keeping `[gate]` `no_overflow = true`.
+  `[run]` in `agcoord.toml` while keeping `[gate]` `no_overflow = true`. When the project
+  store has no embedding or reranker model yet, howhard now reuses a copy already present
+  under `FASTEMBED_CACHE_PATH`, `HF_HUB_CACHE` or `HF_HOME` before downloading one.
 - **Normalize permissions in the source distribution and wheel (#232).** Both archives
   are built with `flit_core`. Regular files have mode `0644`, or `0755` for an
   executable script, regardless of umask. The release check refuses unexpected
@@ -17,6 +23,7 @@
   distribution omits
   `MANIFEST.in`, `setup.cfg` and the egg-info directory, and the wheel omits
   `top_level.txt`.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.3.3` (#238).
 
 ## 7.3.2 — 2026-12-15
 
