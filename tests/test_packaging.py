@@ -20,7 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SNIPPET = "AGENTS.snippet.md"
-SDIST_INPUTS = ("pyproject.toml", "README.md", SNIPPET, "docs/skills.md")
+SDIST_INPUTS = ("pyproject.toml", "README.md", "LICENSE", SNIPPET, "docs/skills.md")
 
 
 def isolated_environment(tmp_path, **values):
@@ -136,10 +136,11 @@ def _write_release_fixture(tmp_path, version="99.88.77"):
         "howhard/data/default_config.toml": (0o644, ""),
         "howhard/data/context.toml": (0o644, ""),
         "howhard/data/semantic.toml": (0o644, ""),
-        f"{metadata}/METADATA": (0o644, f"Version: {version}\n"),
+        f"{metadata}/METADATA": (0o644, f"Version: {version}\nLicense-Expression: MIT\n"),
+        f"{metadata}/licenses/LICENSE": (0o644, "Fixture license text\n"),
         f"{metadata}/entry_points.txt": (0o644, "[console_scripts]\nhowhard = howhard.cli:main\n"),
     }
-    manifest = json.dumps({"name": "howhard", "version": version})
+    manifest = json.dumps({"name": "howhard", "version": version, "license": "MIT"})
     marketplace = json.dumps({"name": "howhard", "plugins": [{"name": "howhard"}]})
     # Give the release check an index independent of the fixture archives' stored modes.
     tracked = {
@@ -154,6 +155,7 @@ def _write_release_fixture(tmp_path, version="99.88.77"):
         "tests/fixtures/decision-v10/outcomes.jsonl": (0o644, ""),
         "tests/fixtures/decision-v10/native-models.json": (0o644, ""),
         "tests/fixtures/decision-v10/make_fixture.py": (0o644, ""),
+        "LICENSE": (0o644, "Fixture license text\n"),
         "AGENTS.snippet.md": (0o644, ""),
         "benchmarks/__init__.py": (0o644, ""),
         "benchmarks/rule_retrieval.py": (0o644, ""),
@@ -180,7 +182,7 @@ def _write_release_fixture(tmp_path, version="99.88.77"):
     run(tmp_path, "git", "init", "--quiet", "--template=")
     run(
         tmp_path, "git", "-c", "core.filemode=true", "add", "--",
-        "src", "docs", "scripts", "tests", "AGENTS.snippet.md", "benchmarks", "skills",
+        "src", "docs", "scripts", "tests", "LICENSE", "AGENTS.snippet.md", "benchmarks", "skills",
         "plugin.json", ".claude-plugin", ".antigravity-plugin", ".agents", "CLAUDE.md",
     )
     dist = tmp_path / "dist"
@@ -334,6 +336,42 @@ def test_release_check_rejects_invalid_archive_members(
         f"AssertionError: Invalid members in {archive_name}: {offenders}"
         in result.stderr.splitlines()
     ), result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "defect, expected",
+    [
+        ("wheel-text-missing", "LICENSE is missing from the wheel"),
+        ("wheel-text-differs", "LICENSE in the wheel differs from the checkout"),
+        ("wheel-metadata", "The wheel metadata does not declare the MIT license"),
+        ("sdist-text-missing", "LICENSE is missing from the source distribution"),
+        ("plugin.json", "plugin.json does not declare the MIT license"),
+        (".claude-plugin/plugin.json", ".claude-plugin/plugin.json does not declare the MIT license"),
+        (".antigravity-plugin/plugin.json", ".antigravity-plugin/plugin.json does not declare the MIT license"),
+    ],
+)
+def test_release_check_rejects_archives_without_the_license(tmp_path, defect, expected):
+    version = "99.88.77"
+    wheel, sdist, wheel_files, tracked = _write_release_fixture(tmp_path, version)
+    metadata = f"howhard-{version}.dist-info"
+    if defect == "wheel-text-missing":
+        del wheel_files[f"{metadata}/licenses/LICENSE"]
+    elif defect == "wheel-text-differs":
+        wheel_files[f"{metadata}/licenses/LICENSE"] = (0o644, "Another license\n")
+    elif defect == "wheel-metadata":
+        wheel_files[f"{metadata}/METADATA"] = (0o644, f"Version: {version}\n")
+    elif defect == "sdist-text-missing":
+        del tracked["LICENSE"]
+    else:
+        tracked[defect] = (0o644, json.dumps({"name": "howhard", "version": version}))
+    _write_wheel(wheel, wheel_files)
+    _write_valid_sdist(sdist, version, tracked)
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
+        cwd=tmp_path, env=isolated_environment(tmp_path), text=True, capture_output=True, timeout=10,
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert f"AssertionError: {expected}" in result.stderr.splitlines(), result.stdout + result.stderr
 
 
 def test_release_build_matches_git_modes_under_restrictive_umask(tmp_path):

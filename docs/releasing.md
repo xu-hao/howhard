@@ -25,8 +25,9 @@ Build from a clean Git checkout with the executable bits preserved. Run
 member names and compares packaged files with the Git index, including executable bits
 and symlink targets. Directories and symlinks must have stored mode `0755`. Untracked
 source archive members and untracked wheel members under the Python package are refused.
-Generated distribution metadata is allowed. Pass `--archives-only` to check the archives
-without installing the wheel.
+Generated distribution metadata is allowed. The verifier also requires the `LICENSE` text
+in both archives and an MIT declaration in the wheel metadata and the three plugin
+manifests. Pass `--archives-only` to check the archives without installing the wheel.
 
 Before release:
 

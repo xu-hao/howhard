@@ -94,3 +94,5 @@ External routing applications can [configure explicitly selected inventories](do
 and use the Python or calling-agent interfaces to select models and share learning
 across providers in the same project store.
 Contributors use [isolated worktrees and the documentation-only exemption](docs/contributing.md).
+
+Licensed under the [MIT License](LICENSE).
