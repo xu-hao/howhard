@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+import sys
 import time
 
 from . import _os_compat
@@ -72,8 +73,24 @@ class Wait:
 _held = ContextVar("howhard_write_turns", default={})
 
 
+def _strip_win32_extended_prefix(text):
+    if os.name == "nt" or sys.platform == "win32":
+        if text.startswith(("\\\\?\\UNC\\", "\\\\?\\unc\\")):
+            return "\\\\" + text[8:]
+        if text.startswith("\\\\?\\"):
+            return text[4:]
+    return text
+
+
 def _store_key(root):
-    return (os.getpid(), os.path.normcase(str(Path(root).resolve())))
+    path = Path(root)
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return (os.getpid(), "path", _strip_win32_extended_prefix(os.path.realpath(path)))
+    if st.st_dev and st.st_ino:
+        return (os.getpid(), "id", st.st_dev, st.st_ino)
+    return (os.getpid(), "path", _strip_win32_extended_prefix(os.path.realpath(path)))
 
 
 def current(root):
@@ -179,13 +196,19 @@ def admit(root, policy=None, *, operation="write"):
             with file_lock(root / "write-queue.lock", wait):
                 ahead = False
                 for path in sorted(directory.glob("*.json")):
+                    wait.check()
                     if path == ticket:
                         break
                     if _live(path, locker):
                         ahead = True
                     else:
-                        _os_compat.unlink_if_unlocked(path, is_win32=locker.close_before_unlink())
+                        _os_compat.unlink_if_unlocked(
+                            path,
+                            is_win32=locker.close_before_unlink(),
+                            retry_delays=(),
+                        )
                 if not ahead:
+                    wait.check()
                     break
             wait.pause()
         key = _store_key(root)
@@ -198,25 +221,35 @@ def admit(root, policy=None, *, operation="write"):
         failed = True
         raise
     finally:
+        cleanup_error = None
         if token is not None:
             _held.reset(token)
         if locker.close_before_unlink():
-            try:
-                if ticket_locked and handle is not None:
-                    try:
-                        locker.unlock(handle)
-                    except OSError as exc:
-                        if not failed:
-                            raise WriteDependencyError(root, operation, str(exc), wait.ticket) from exc
-            finally:
-                if handle is not None:
+            if ticket_locked and handle is not None:
+                try:
+                    locker.unlock(handle)
+                except OSError as exc:
+                    cleanup_error = cleanup_error or exc
+            if handle is not None:
+                try:
                     handle.close()
-                if ticket is not None:
+                except OSError as exc:
+                    cleanup_error = cleanup_error or exc
+            if ticket is not None:
+                try:
                     _os_compat.unlink_if_unlocked(ticket, is_win32=True)
+                except OSError as exc:
+                    cleanup_error = cleanup_error or exc
         else:
-            try:
-                if ticket is not None:
+            if ticket is not None:
+                try:
                     ticket.unlink(missing_ok=True)
-            finally:
-                if handle is not None:
+                except OSError as exc:
+                    cleanup_error = cleanup_error or exc
+            if handle is not None:
+                try:
                     handle.close()
+                except OSError as exc:
+                    cleanup_error = cleanup_error or exc
+        if not failed and cleanup_error is not None:
+            raise WriteDependencyError(root, operation, str(cleanup_error), wait.ticket) from cleanup_error

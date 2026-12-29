@@ -549,7 +549,7 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
         _os_compat.unlink_if_unlocked(store / "dummy.json", is_win32=True, sleep=lambda _: None)
 
 
-def test_unlink_if_unlocked_tolerates_sharing_and_delete_pending_on_win32(tmp_path, monkeypatch):
+def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monkeypatch):
     from howhard import _os_compat
 
     sleeps = []
@@ -561,7 +561,7 @@ def test_unlink_if_unlocked_tolerates_sharing_and_delete_pending_on_win32(tmp_pa
         calls.append(len(calls))
         if len(calls) < 3:
             err = PermissionError(errno.EACCES, "busy")
-            err.winerror = _os_compat.ERROR_SHARING_VIOLATION if len(calls) == 1 else _os_compat.ERROR_ACCESS_DENIED
+            err.winerror = _os_compat.ERROR_SHARING_VIOLATION
             raise err
         self.rename(tmp_path / "removed.json")
 
@@ -583,6 +583,208 @@ def test_unlink_if_unlocked_tolerates_sharing_and_delete_pending_on_win32(tmp_pa
     win_sleeps = []
     assert _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=win_sleeps.append) is False
     assert win_sleeps == list(_os_compat.UNLINK_RETRY_DELAYS)
+
+    # Permanent ACL denial (ERROR_ACCESS_DENIED = 5) fails immediately without retrying or swallowing.
+    acl_calls = []
+    acl_sleeps = []
+
+    def acl_denied(self, missing_ok=False):
+        acl_calls.append(1)
+        err = PermissionError(errno.EACCES, "access denied")
+        err.winerror = _os_compat.ERROR_ACCESS_DENIED
+        raise err
+
+    monkeypatch.setattr(Path, "unlink", acl_denied)
+    with pytest.raises(PermissionError) as excinfo:
+        _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=acl_sleeps.append)
+    assert excinfo.value.winerror == _os_compat.ERROR_ACCESS_DENIED
+    assert len(acl_calls) == 1
+    assert acl_sleeps == []
+
+
+def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monkeypatch):
+    # 1. Extended-path prefix (\\?\C:\Store vs C:\Store) must reenter the same turn.
+    store = tmp_path / "Store"
+    store.mkdir()
+    if sys.platform == "win32":
+        raw = str(store.resolve())
+        extended = raw if raw.startswith("\\\\?\\") else f"\\\\?\\{raw}"
+        with writes.admit(store, writes.WritePolicy(timeout=0.3), operation="outer") as outer:
+            assert writes.current(extended) is outer
+            with writes.admit(extended, writes.WritePolicy(timeout=0.3), operation="inner") as inner:
+                assert inner is outer
+    else:
+        plain = r"C:\Store"
+        extended = r"\\?\C:\Store"
+        unc_plain = r"\\server\share\Store"
+        unc_ext = r"\\?\UNC\server\share\Store"
+        real_stat = os.stat
+        fake_map = {
+            plain: SimpleNamespace(st_dev=0, st_ino=0),
+            extended: SimpleNamespace(st_dev=0, st_ino=0),
+            unc_plain: SimpleNamespace(st_dev=0, st_ino=0),
+            unc_ext: SimpleNamespace(st_dev=0, st_ino=0),
+        }
+        with monkeypatch.context() as m:
+            # Simulate CPython Windows realpath preserving \\?\ prefix and zero st_ino fallback.
+            m.setattr(sys, "platform", "win32")
+            m.setattr(os.path, "realpath", lambda p: str(p))
+            m.setattr(os, "stat", lambda p, *a, **kw: fake_map[str(p)] if str(p) in fake_map else real_stat(p, *a, **kw))
+            assert writes._store_key(plain) == writes._store_key(extended)
+            assert writes._store_key(unc_plain) == writes._store_key(unc_ext)
+            # Non-zero (st_dev, st_ino) also identifies the same directory across prefixes.
+            fake_map[plain] = SimpleNamespace(st_dev=99, st_ino=12345)
+            fake_map[extended] = SimpleNamespace(st_dev=99, st_ino=12345)
+            assert writes._store_key(plain) == writes._store_key(extended)
+
+    # 2. Case-sensitive distinct directories (DirA vs dira) must NOT collapse into one key.
+    dir_a = tmp_path / "DirA"
+    dir_b = tmp_path / "dira"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    if sys.platform != "win32":
+        with writes.admit(dir_a, operation="a") as turn_a:
+            assert writes.current(dir_b) is None
+            with writes.admit(dir_b, operation="b") as turn_b:
+                assert turn_b is not turn_a
+                assert turn_b.ticket != turn_a.ticket
+    with monkeypatch.context() as m:
+        # Simulate Windows case-sensitive dirs where normcase folds both strings but file IDs differ.
+        m.setattr(sys, "platform", "win32")
+        m.setattr(os.path, "normcase", lambda s: s.lower())
+        m.setattr(os.path, "realpath", lambda p: str(p))
+        real_stat = os.stat
+        case_map = {
+            str(dir_a): SimpleNamespace(st_dev=7, st_ino=1001),
+            str(dir_b): SimpleNamespace(st_dev=7, st_ino=1002),
+        }
+        m.setattr(os, "stat", lambda p, *a, **kw: case_map[str(p)] if str(p) in case_map else real_stat(p, *a, **kw))
+        assert writes._store_key(dir_a) != writes._store_key(dir_b)
+        # Zero st_ino fallback must also keep distinct case strings separate.
+        case_map[str(dir_a)] = SimpleNamespace(st_dev=0, st_ino=0)
+        case_map[str(dir_b)] = SimpleNamespace(st_dev=0, st_ino=0)
+        assert writes._store_key(dir_a) != writes._store_key(dir_b)
+
+
+def test_pinned_ticket_reaping_respects_timeout_and_cancellation(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    store = tmp_path / "store"
+    queue_dir = store / "write-queue"
+    queue_dir.mkdir(parents=True)
+    for i in range(1, 4):
+        (queue_dir / f"{i:020d}-{'a' * 24}.json").write_text("{}", encoding="utf-8")
+
+    # Emulate Windows locker with permanently pinned dead tickets.
+    class FakeWinLocker:
+        def lock(self, handle, *, exclusive=True, blocking=False):
+            return None
+
+        def unlock(self, handle):
+            return None
+
+        def close_before_unlink(self):
+            return True
+
+    sleep_calls = []
+    reap_attempts = []
+    cancelled = {"flag": False}
+    real_unlink = Path.unlink
+
+    def always_sharing_violation(self, missing_ok=False):
+        if self.parent == queue_dir and self.name.startswith("0000000000000000000"):
+            reap_attempts.append(self.name)
+            cancelled["flag"] = True
+            err = PermissionError(errno.EACCES, "pinned")
+            err.winerror = _os_compat.ERROR_SHARING_VIOLATION
+            raise err
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(_os_compat, "_default_locker", FakeWinLocker())
+    monkeypatch.setattr(Path, "unlink", always_sharing_violation)
+    monkeypatch.setattr(time, "sleep", lambda s: sleep_calls.append(s))
+
+    started = time.monotonic()
+    with pytest.raises(WriteCancelled):
+        with writes.admit(
+            store,
+            writes.WritePolicy(timeout=0.01, cancel=lambda: cancelled["flag"]),
+            operation="cancelled",
+        ):
+            pytest.fail("must not admit after cancellation during pinned-ticket reap")
+    assert time.monotonic() - started < 0.025
+    assert reap_attempts == [f"{1:020d}-{'a' * 24}.json"]
+    assert sleep_calls == []
+
+
+@pytest.mark.parametrize("close_before_unlink", [True, False])
+@pytest.mark.parametrize("fault", ["close", "unlink"])
+def test_cleanup_errors_preserve_active_exception_and_wrap_clean_exit(tmp_path, monkeypatch, close_before_unlink, fault):
+    from howhard import _os_compat
+
+    class FakeLocker:
+        def lock(self, handle, *, exclusive=True, blocking=False):
+            return None
+
+        def unlock(self, handle):
+            return None
+
+        def close_before_unlink(self):
+            return close_before_unlink
+
+    real_open = Path.open
+    real_unlink = Path.unlink
+    arm = {"on": False}
+
+    class FaultyClose:
+        def __init__(self, inner, is_ticket):
+            self._inner = inner
+            self._is_ticket = is_ticket
+
+        def close(self):
+            try:
+                self._inner.close()
+            finally:
+                if arm["on"] and fault == "close" and self._is_ticket:
+                    raise OSError(errno.EIO, "close boom")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def patched_open(self, mode="r", *args, **kwargs):
+        inner = real_open(self, mode, *args, **kwargs)
+        return FaultyClose(inner, is_ticket=self.parent.name == "write-queue")
+
+    def patched_unlink(self, missing_ok=False):
+        if arm["on"] and fault == "unlink" and self.parent.name == "write-queue":
+            err = PermissionError(errno.EACCES, "unlink boom")
+            err.winerror = 19
+            raise err
+        return real_unlink(self, missing_ok=missing_ok)
+
+    store = tmp_path / f"store-{close_before_unlink}-{fault}"
+    monkeypatch.setattr(_os_compat, "_default_locker", FakeLocker())
+    monkeypatch.setattr(Path, "open", patched_open)
+    monkeypatch.setattr(Path, "unlink", patched_unlink)
+
+    # Active exception must NOT be replaced by cleanup failure.
+    arm["on"] = False
+    with pytest.raises(RuntimeError, match="body boom"):
+        with writes.admit(store, operation="preserve"):
+            arm["on"] = True
+            raise RuntimeError("body boom")
+
+    # Clean exit with cleanup failure must raise WriteDependencyError (never raw OSError).
+    arm["on"] = False
+    with pytest.raises(WriteDependencyError, match=f"{fault} boom"):
+        with writes.admit(store, operation="wrap-clean"):
+            arm["on"] = True
 
 
 def test_multiprocess_shared_and_exclusive_file_locks(tmp_path):

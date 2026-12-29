@@ -454,22 +454,29 @@ def test_queued_usage_attachment_preserves_new_outcome_and_retry_identity(tmp_pa
 
 @pytest.mark.parametrize("kind", ["guard", "legacy"])
 def test_admission_dependencies_share_the_bounded_wait(tmp_path, kind):
-    from howhard._os_compat import get_locker
-    locker = get_locker()
     engine = Engine(directory=tmp_path)
     path = (engine.config.state_root / "write-queue.lock" if kind == "guard"
             else engine.config.path(engine.config.data["journal"]).with_suffix(".lock"))
     with client(_operation_client, tmp_path, "memory", {"timeout": .15}) as (_, connection):
         assert receive(connection) == "ready"
         with path.open("a+b") as handle:
-            locker.lock(handle, exclusive=True, blocking=True)
+            if sys.platform != "win32":
+                # Keep an independent raw fcntl.flock holder on POSIX to verify interop.
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                unlock = lambda: fcntl.flock(handle, fcntl.LOCK_UN)
+            else:
+                from howhard._os_compat import get_locker
+                locker = get_locker()
+                locker.lock(handle, exclusive=True, blocking=True)
+                unlock = lambda: locker.unlock(handle)
             try:
                 started = time.monotonic()
                 connection.send("go")
                 assert receive(connection)["error"] == "WriteTimeout"
                 assert time.monotonic() - started < 2
             finally:
-                locker.unlock(handle)
+                unlock()
     assert not engine.write_status()["entries"]
     engine.memory.add("After dependency wait", "No stale ticket")
 

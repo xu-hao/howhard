@@ -8,8 +8,11 @@
   `fcntl.flock`; Windows uses `ctypes.WinDLL("kernel32", use_last_error=True)` with
   `LockFileEx`/`UnlockFileEx` on a non-overlapping sentinel byte (`0x7FFFFFFF`, length `1`)
   so live ticket metadata remains readable under mandatory byte-range locking, closes ticket
-  handles before unlinking with bounded retry on sharing/delete-pending errors, and preserves
-  FIFO admission, bounded waiting, cancellation, reentrancy, and crash release. Add a focused
+  handles before unlinking with bounded retry on `ERROR_SHARING_VIOLATION` (`32`, failing
+  fast on `ERROR_ACCESS_DENIED` `5`), identifies stores for reentrancy by `(st_dev, st_ino)`
+  with Win32 extended-length prefix normalization, preserves active exceptions across cleanup
+  (wrapping clean-exit cleanup errors in `WriteDependencyError`), and preserves FIFO admission,
+  bounded waiting, cancellation, reentrancy, and crash release. Add a focused
   `windows-latest` locking job to `.github/workflows/test.yml` and document the design and
   limits in `docs/locking.md`. Full native Windows support for subprocess teardown and path
   normalization remains tracked separately under epic #240.

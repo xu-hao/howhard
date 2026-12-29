@@ -207,15 +207,17 @@ def get_locker():
     return _default_locker
 
 
-def is_sharing_or_delete_pending(exc):
-    return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in (
-        ERROR_SHARING_VIOLATION,
-        ERROR_ACCESS_DENIED,
-    )
+def is_sharing_violation(exc):
+    return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) == ERROR_SHARING_VIOLATION
 
 
 def unlink_if_unlocked(path, *, is_win32=None, sleep=time.sleep, retry_delays=UNLINK_RETRY_DELAYS):
-    """Unlink a queue ticket path, tolerating transient open handles on Windows."""
+    """Unlink a queue ticket path, tolerating open-handle sharing violations on Windows.
+
+    Only ERROR_SHARING_VIOLATION (32) is retried or deferred. ERROR_ACCESS_DENIED (5)
+    is re-raised immediately because Win32 os.unlink collapses permanent ACL denial
+    and transient delete-pending states into the same error code.
+    """
     win32 = (sys.platform == "win32") if is_win32 is None else is_win32
     path = Path(path)
     if not win32:
@@ -226,7 +228,7 @@ def unlink_if_unlocked(path, *, is_win32=None, sleep=time.sleep, retry_delays=UN
             path.unlink(missing_ok=True)
             return True
         except PermissionError as exc:
-            if not is_sharing_or_delete_pending(exc):
+            if not is_sharing_violation(exc):
                 raise
             if delay is None:
                 return False

@@ -14,8 +14,7 @@ does not exist, and left three POSIX assumptions unaddressed:
    from another handle fails with `ERROR_LOCK_VIOLATION` (33).
 2. **Unlinking open files.** POSIX lets a departing writer unlink its ticket path before
    closing the handle that owns its lock. Windows refuses `unlink` on an open handle
-   opened through Python's C runtime (`ERROR_SHARING_VIOLATION`, 32) and can return
-   `ERROR_ACCESS_DENIED` (5) if another handle holds a delete-pending file.
+   opened through Python's C runtime (`ERROR_SHARING_VIOLATION`, 32).
 3. **Error classification and ABI safety.** Python's `ctypes.windll.kernel32` defaults
    to `use_last_error=False`, which allows runtime internals to overwrite `GetLastError`
    before Python inspects it. Leaving `argtypes` undeclared risks truncating 64-bit
@@ -23,9 +22,10 @@ does not exist, and left three POSIX assumptions unaddressed:
 
 The design goal is one small, stdlib-only OS-compatibility seam (`src/howhard/_os_compat.py`)
 that preserves POSIX `fcntl.flock` behavior unchanged on Linux and macOS, implements
-correct Win32 `LockFileEx`/`UnlockFileEx` semantics through `ctypes`, keeps zero runtime
-third-party dependencies, and exposes an injectable boundary so Win32 logic is tested on
-Linux as well as on native Windows CI.
+correct Win32 `LockFileEx`/`UnlockFileEx` semantics through `ctypes`, adds zero new runtime
+dependencies to `howhard` (which already depends on NumPy, FastEmbed, USearch, and
+zstandard), and exposes an injectable boundary so Win32 logic is tested on Linux as well as
+on native Windows CI.
 
 ## POSIX vs Win32 design tradeoffs
 
@@ -38,7 +38,7 @@ Linux as well as on native Windows CI.
 | Contention signal | `BlockingIOError` (`EAGAIN` / `EWOULDBLOCK`) | `LockFileEx` returns `0` with `ctypes.get_last_error() == 33` (`ERROR_LOCK_VIOLATION`) and `not blocking`, mapped to `BlockingIOError` |
 | Dependency / OS error | Any other `OSError` -> `WriteDependencyError` | Any other code (including `ERROR_ACCESS_DENIED` = 5, `ERROR_INVALID_HANDLE` = 6, `ERROR_SHARING_VIOLATION` = 32 on `LockFileEx`, or `33` when `blocking=True`) -> `OSError` -> `WriteDependencyError` |
 | Ticket teardown order | `ticket.unlink(missing_ok=True)` then `handle.close()` | `locker.unlock(handle)` then `handle.close()` then `unlink_if_unlocked(ticket)` |
-| Store reentrancy key | `(os.getpid(), os.path.normcase(str(Path(root).resolve())))` (`normcase` is identity on POSIX) | Same key (`normcase` normalizes drive/path case and separators) |
+| Store reentrancy key | `(os.getpid(), "id", st.st_dev, st.st_ino)` when both are nonzero; otherwise `(os.getpid(), "path", realpath)` with Win32 extended-length prefix stripped | Same (handles `C:\Store` vs `\\?\C:\Store` and preserves distinct case-sensitive NTFS directories) |
 | Process crash recovery | Kernel closes file descriptors and drops `flock` locks | Kernel closes process handles and drops `LockFileEx` locks |
 
 ### Why a sentinel byte at `0x7FFFFFFF` instead of byte `0` or whole-file locking
@@ -58,8 +58,9 @@ files:
   (`1,073,741,824`; gap of `1,073,741,823` bytes), though howhard never applies this
   locker to SQLite database files.
 - `LockFileEx` permits locking beyond EOF without extending the file. A representative
-  ticket payload (`{"ticket": "...", "pid": 123456, "operation": "storage write", "enqueued_at": 1767000000.123456}`)
-  is `138` bytes — a factor of `15,561,476×` smaller than the sentinel offset.
+  ticket payload (`{"ticket": "00000000000000000001-aaaaaaaaaaaaaaaaaaaaaaaa", "pid": 123456, "operation": "storage write", "enqueued_at": 1767000000.123456}`)
+  is `138` bytes (with a `45`-character ticket stem; the literal `"..."` placeholder would
+  be `96` bytes) — a factor of `15,561,476×` smaller than the sentinel offset.
 
 ### Why `close_before_unlink` instead of `FILE_SHARE_DELETE`
 
@@ -71,16 +72,19 @@ would cause new opens during that window to fail with `ERROR_ACCESS_DENIED` (5).
 Instead, `_Win32Locker.close_before_unlink()` returns `True`, so `admit()` explicitly
 unlocks and closes its ticket handle *before* calling `unlink_if_unlocked(ticket)`.
 If a concurrent `status()` reader happens to hold the ticket open during that microsecond
-window, `unlink_if_unlocked` retries on `PermissionError` with `winerror` `32`
-(`ERROR_SHARING_VIOLATION`) or `5` (`ERROR_ACCESS_DENIED`) using bounded delays
-`(0.001, 0.002, 0.005, 0.010, 0.020)` seconds (`6` total attempts, `0.038 s` = `38 ms`
-maximum sleep). If the file is still pinned by an external open handle after those
-retries, `unlink_if_unlocked` returns `False` instead of crashing: the lock is already
-released, `status()` ignores non-live tickets, and a later writer reaps the file once the
-external handle closes. On POSIX, `unlink_if_unlocked` performs one plain
-`path.unlink(missing_ok=True)` with zero retries and never swallows `PermissionError`.
-On Windows, any `PermissionError` with another `winerror` (such as `19`,
-`ERROR_WRITE_PROTECT`) is re-raised immediately.
+window, `unlink_if_unlocked` retries on `PermissionError` with `winerror == 32`
+(`ERROR_SHARING_VIOLATION`) using bounded delays `(0.001, 0.002, 0.005, 0.010, 0.020)`
+seconds (`6` total attempts, `0.038 s` = `38 ms` maximum sleep). If the file is still
+pinned by an external open handle after those retries, `unlink_if_unlocked` returns `False`
+instead of crashing: the lock is already released, `status()` ignores non-live tickets,
+and a later writer's reaping pass makes a single non-sleeping attempt
+(`retry_delays=()`), checking `wait.check()` before every ticket and before admitting so
+pinned tickets never stall the queue guard or bypass deadlines/cancellation. On POSIX,
+`unlink_if_unlocked` performs one plain `path.unlink(missing_ok=True)` with zero retries
+and never swallows `PermissionError`. On Windows, `ERROR_ACCESS_DENIED` (`5`) and any
+other `PermissionError` winerror (such as `19`, `ERROR_WRITE_PROTECT`) are re-raised
+immediately because Win32 `os.unlink` collapses permanent ACL denial and transient
+delete-pending states into the same error code (`5`).
 
 ### ABI layout and error capture
 
@@ -107,12 +111,12 @@ last error with `set_last_error(0)` immediately before invoking `LockFileEx` or
 All numbers below were computed directly against `src/howhard/_os_compat.py` and
 `src/howhard/writes.py` with Python 3.12:
 
-- **Waiting poll budget.** `Wait.pause()` sleeps `min(0.025, max(0, deadline - now))`
-  seconds after each `BlockingIOError` and checks cancellation and the monotonic
-  deadline before every attempt:
-  - `timeout = 0.2 s` -> `8` sleeps of `25 ms` -> `9` nominal checks.
-  - `timeout = 10.0 s` -> `400` sleeps of `25 ms` -> `401` nominal checks.
-  - `timeout = 30.0 s` (default) -> `1,200` sleeps of `25 ms` -> `1,201` nominal checks.
+- **Waiting poll budget.** `Wait.pause()` calls `self.check()` before sleeping
+  `min(0.025, max(0, deadline - now))` seconds after each `BlockingIOError`, and the loop
+  calls `wait.check()` again at the top of each iteration (`2N + 1` checks for `N` sleeps):
+  - `timeout = 0.2 s` -> `8` sleeps of `25 ms` -> `17` nominal checks.
+  - `timeout = 10.0 s` -> `400` sleeps of `25 ms` -> `801` nominal checks.
+  - `timeout = 30.0 s` (default) -> `1,200` sleeps of `25 ms` -> `2,401` nominal checks.
 - **Transient unlink retry budget (Windows only).**
   `UNLINK_RETRY_DELAYS = (0.001, 0.002, 0.005, 0.010, 0.020)`:
   `1 + 2 + 5 + 10 + 20 = 38 ms` total sleep across `6` unlink attempts before deferring
@@ -157,29 +161,33 @@ All numbers below were computed directly against `src/howhard/_os_compat.py` and
    and releases both `storage.lock` and the ticket's sentinel byte. Writer B probes
    A's ticket with `_live()`, acquires and releases the sentinel byte, reaps the dead
    file, and enters its turn immediately.
-6. **Exception during `with admit(...)` plus `UnlockFileEx` failure.** If the body
-   raises `RuntimeError` (or `WriteCancelled` / `KeyboardInterrupt`), `admit()` records
-   `failed = True`, attempts `UnlockFileEx` best-effort, closes the handle (releasing
-   the kernel lock), and unlinks the ticket without masking the original exception. If
-   the body completed normally (`failed = False`) and `UnlockFileEx` fails, `admit()`
-   raises `WriteDependencyError` after closing the handle and cleaning up the ticket.
+6. **Exception during `with admit(...)` plus cleanup failure.** `admit()` tracks
+   `failed = True` on any exception and records the first `OSError` raised by unlock,
+   close, or unlink into `cleanup_error` while ensuring every cleanup step runs. If the
+   body raised `RuntimeError`, `WriteCancelled`, or `KeyboardInterrupt` (`failed = True`),
+   the original active exception propagates untouched. If the body completed normally
+   (`failed = False`) and unlock, close, or unlink raised `OSError`, `admit()` raises
+   `WriteDependencyError` wrapping that first cleanup error.
 
 ## Non-trigger cases
 
-- **No lock is acquired when reading queue status.** `writes.status()` performs only a
-  non-blocking probe (`LOCK_NB` / `LOCKFILE_FAIL_IMMEDIATELY`) and metadata read; it
-  never registers a ticket, never waits, and never unlinks files.
+- **No queue entry or blocking lock when reading queue status.** `writes.status()` never
+  registers a ticket, waits, or unlinks files. It performs only a non-blocking probe
+  (`LOCK_NB` / `LOCKFILE_FAIL_IMMEDIATELY`) and metadata read; on an abandoned (unlocked)
+  ticket it briefly acquires and immediately releases the probe lock before skipping it.
 - **No `fcntl` or `msvcrt` import cross-contamination.** `_PosixLocker` imports `fcntl`
   lazily only when `platform != "win32"`. `_Win32Locker` imports `msvcrt` and calls
   `ctypes.WinDLL("kernel32", use_last_error=True)` only when `platform == "win32"` and
   no test doubles are injected.
 - **No retry on `ERROR_SHARING_VIOLATION` from `LockFileEx`, `ERROR_ACCESS_DENIED`,
   or non-sharing unlink failures.** Only non-blocking `ERROR_LOCK_VIOLATION` (33) triggers
-  bounded waiting; only Windows sharing (`32`) or delete-pending (`5`) errors on ticket
-  unlink trigger bounded unlink retries.
+  bounded waiting; only Windows `ERROR_SHARING_VIOLATION` (`32`) on departing ticket
+  unlink triggers bounded unlink retries (`ERROR_ACCESS_DENIED` = `5` fails fast).
 - **Reentrant `admit()` does not create a second ticket or acquire a second lock.**
-  Nested calls for the same `(pid, normcase(resolved_root))` yield the existing `Wait`
-  handle immediately.
+  Nested calls resolving to the same `(pid, "id", st_dev, st_ino)` (or extended-prefix
+  normalized fallback path when file IDs are zero) yield the existing `Wait` handle
+  immediately. Distinct case-sensitive NTFS directories carry distinct `(st_dev, st_ino)`
+  values and never share a turn.
 
 ## Honest limits
 
@@ -198,8 +206,12 @@ All numbers below were computed directly against `src/howhard/_os_compat.py` and
   mandatory-lock read error (`WriteDependencyError`), failing closed.
 - **Open-handle deferral window.** On Windows, if an external process keeps a handle open
   to an already-released ticket for longer than `38 ms`, the file remains on disk (never
-  reported as live and never blocking writers) until a later `admit()` runs after the
-  handle closes.
+  reported as live and never blocking writers) until a later `admit()` reaping pass runs
+  after the handle closes.
+- **Win32 `ERROR_ACCESS_DENIED` (`5`) ambiguity.** Because `os.unlink` / `DeleteFileW`
+  cannot distinguish permanent ACL denial from a transient delete-pending file owned by
+  an external `FILE_SHARE_DELETE` handle, `unlink_if_unlocked` fails fast with
+  `WriteDependencyError` rather than silently hiding ACL misconfigurations.
 - **Antivirus or indexer interference.** Third-party Windows scanners opening lock files
   with exclusive share modes can still raise `ERROR_SHARING_VIOLATION` on `open()`,
   which fails fast as `WriteDependencyError` rather than retrying indefinitely.
