@@ -52,6 +52,8 @@ each method and its operational boundaries in detail.
   diagnostics, separate from field routing-quality evidence.
 - [Cross-platform write admission locking](locking.md) — POSIX `flock` and Win32
   `LockFileEx` design, sentinel byte-range locking, error classification and limits.
+- [Cross-platform process-tree teardown](process-trees.md) — POSIX process groups vs
+  Win32 Job Objects, suspended creation-time assignment, pipe EOF safety and limits.
 
 ```{toctree}
 :hidden:
@@ -64,6 +66,7 @@ retrieval
 evaluation
 rule-benchmark
 locking
+process-trees
 ```
 
 ## Reference

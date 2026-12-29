@@ -1773,5 +1773,7 @@ after durable observation. `refresh()` reloads external evidence; no fitting occ
 cancellation. `write_status()` and CLI `writes --json` expose contention. See
 [concurrent clients](concurrency.md) for boundaries, typed errors and stable-ID retries.
 Python 3.11+ is required (POSIX `flock` and native Windows `LockFileEx` are supported
-for write admission locking; see [cross-platform locking](locking.md)); runtime dependencies include NumPy, FastEmbed,
+for write admission locking, see [cross-platform locking](locking.md); POSIX process
+groups and native Windows Job Objects are supported for provider process-tree teardown,
+see [cross-platform process-tree teardown](process-trees.md)); runtime dependencies include NumPy, FastEmbed,
 USearch, and zstandard. SQLite is provided by Python's standard library.

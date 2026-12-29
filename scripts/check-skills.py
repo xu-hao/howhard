@@ -6,12 +6,18 @@ ordinary Python gate and never installs into global agent directories.
 
 import os
 from pathlib import Path
-import signal
+import shutil
 import subprocess
+import sys
 import tempfile
 
-
 source = Path(__file__).resolve().parents[1]
+try:
+    from howhard._os_compat import run_process_tree
+except ModuleNotFoundError:
+    sys.path.insert(0, str(source / "src"))
+    from howhard._os_compat import run_process_tree
+
 agents = ["codex", "claude-code", "antigravity", "antigravity-cli"]
 skills = ["howhard", "attribute-failure"]
 environment = {**os.environ, "DO_NOT_TRACK": "1"}
@@ -20,21 +26,19 @@ if not environment.get("npm_config_cache"):
 
 
 def run(project, *arguments):
-    command = ["npx", "--yes", "skills@1.7.4", *arguments]
+    npx = shutil.which("npx") or "npx"
+    command = [npx, "--yes", "skills@1.7.4", *arguments]
     print("$ " + " ".join(command), flush=True)
-    process = subprocess.Popen(command, cwd=project, env=environment, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               start_new_session=True)
-    try:
-        output, _ = process.communicate(timeout=180)
-    except BaseException:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
-        raise
+    process, output, _ = run_process_tree(
+        command,
+        timeout=180,
+        graceful_timeout=10,
+        cwd=project,
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
     print(output, flush=True)
     if process.returncode:
         raise SystemExit(process.returncode)
