@@ -16,3 +16,15 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e '.[test,docs]'
       - run: bash scripts/check
+  windows-locking:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      - name: Verify native Windows imports without fcntl
+        run: python -c "import sys; assert sys.platform == 'win32'; import howhard._os_compat, howhard.writes, howhard; assert 'fcntl' not in sys.modules"
+      - name: Run native Windows locking tests
+        run: python -m pytest -q tests/test_os_compat_locking.py
