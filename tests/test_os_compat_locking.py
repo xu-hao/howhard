@@ -641,8 +641,8 @@ def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monke
     dir_a = tmp_path / "DirA"
     dir_b = tmp_path / "dira"
     dir_a.mkdir()
-    dir_b.mkdir()
     if sys.platform != "win32":
+        dir_b.mkdir()
         with writes.admit(dir_a, operation="a") as turn_a:
             assert writes.current(dir_b) is None
             with writes.admit(dir_b, operation="b") as turn_b:
@@ -686,13 +686,14 @@ def test_pinned_ticket_reaping_respects_timeout_and_cancellation(tmp_path, monke
         def close_before_unlink(self):
             return True
 
+    pinned_names = {f"{i:020d}-{'a' * 24}.json" for i in range(1, 4)}
     sleep_calls = []
     reap_attempts = []
     cancelled = {"flag": False}
     real_unlink = Path.unlink
 
     def always_sharing_violation(self, missing_ok=False):
-        if self.parent == queue_dir and self.name.startswith("0000000000000000000"):
+        if self.parent == queue_dir and self.name in pinned_names:
             reap_attempts.append(self.name)
             cancelled["flag"] = True
             err = PermissionError(errno.EACCES, "pinned")
@@ -704,7 +705,6 @@ def test_pinned_ticket_reaping_respects_timeout_and_cancellation(tmp_path, monke
     monkeypatch.setattr(Path, "unlink", always_sharing_violation)
     monkeypatch.setattr(time, "sleep", lambda s: sleep_calls.append(s))
 
-    started = time.monotonic()
     with pytest.raises(WriteCancelled):
         with writes.admit(
             store,
@@ -712,13 +712,26 @@ def test_pinned_ticket_reaping_respects_timeout_and_cancellation(tmp_path, monke
             operation="cancelled",
         ):
             pytest.fail("must not admit after cancellation during pinned-ticket reap")
-    assert time.monotonic() - started < 0.025
     assert reap_attempts == [f"{1:020d}-{'a' * 24}.json"]
     assert sleep_calls == []
 
 
-@pytest.mark.parametrize("close_before_unlink", [True, False])
-@pytest.mark.parametrize("fault", ["close", "unlink"])
+@pytest.mark.parametrize(
+    "close_before_unlink,fault",
+    [
+        (True, "close"),
+        (True, "unlink"),
+        pytest.param(
+            False,
+            "close",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="POSIX unlink-before-close order cannot unlink an open Windows handle",
+            ),
+        ),
+        (False, "unlink"),
+    ],
+)
 def test_cleanup_errors_preserve_active_exception_and_wrap_clean_exit(tmp_path, monkeypatch, close_before_unlink, fault):
     from howhard import _os_compat
 

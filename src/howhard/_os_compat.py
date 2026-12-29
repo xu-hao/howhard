@@ -211,7 +211,7 @@ def is_sharing_violation(exc):
     return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) == ERROR_SHARING_VIOLATION
 
 
-def unlink_if_unlocked(path, *, is_win32=None, sleep=time.sleep, retry_delays=UNLINK_RETRY_DELAYS):
+def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=UNLINK_RETRY_DELAYS):
     """Unlink a queue ticket path, tolerating open-handle sharing violations on Windows.
 
     Only ERROR_SHARING_VIOLATION (32) is retried or deferred. ERROR_ACCESS_DENIED (5)
@@ -223,6 +223,7 @@ def unlink_if_unlocked(path, *, is_win32=None, sleep=time.sleep, retry_delays=UN
     if not win32:
         path.unlink(missing_ok=True)
         return True
+    wait_fn = time.sleep if sleep is None else sleep
     for delay in (*retry_delays, None):
         try:
             path.unlink(missing_ok=True)
@@ -232,5 +233,5 @@ def unlink_if_unlocked(path, *, is_win32=None, sleep=time.sleep, retry_delays=UN
                 raise
             if delay is None:
                 return False
-            sleep(delay)
+            wait_fn(delay)
     return False
