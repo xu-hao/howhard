@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, _os_compat
 from .engine import Engine
 from .config import load_config
 from .storage import ALL_CAUSES, OBSERVATION_OUTCOMES
@@ -203,7 +203,7 @@ def memory_command(engine, args):
         if args.title is not None:
             changes["title"] = args.title
         if args.body is not None or args.body_file is not None:
-            changes["body"] = args.body if args.body is not None else Path(args.body_file).read_text(encoding="utf-8")
+            changes["body"] = args.body if args.body is not None else Path(args.body_file).read_text(encoding="utf-8-sig")
         if args.scope is not None:
             changes["scope"] = args.scope
         if args.evidence_id is not None:
@@ -225,12 +225,12 @@ def main(argv=None):
         if args.command == "usage" and args.usage_command == "collect":
             from .accounting import collect
             result = collect(read_json(args.manifest))
-            print(json.dumps(result, allow_nan=False, sort_keys=True))
+            _os_compat.emit_line(json.dumps(result, allow_nan=False, sort_keys=True))
             return 0
         config = load_config(args.config, directory=Path.cwd(), state_directory=args.state_dir)
         if args.command == "writes":
             from .writes import status
-            print(json.dumps(status(config.state_root), sort_keys=True))
+            _os_compat.emit_line(json.dumps(status(config.state_root), sort_keys=True))
             return 0
         native_candidates = None
         route_options = {}
@@ -242,7 +242,7 @@ def main(argv=None):
         context_options = {}
         if args.command in ("pick", "summary", "observe", "context"):
             if args.text_file is not None:
-                context_options["task_text"] = Path(args.text_file).read_text(encoding="utf-8")
+                context_options["task_text"] = Path(args.text_file).read_text(encoding="utf-8-sig")
             elif args.text is not None:
                 context_options["task_text"] = args.text
             if args.project_context is not None:
@@ -304,18 +304,18 @@ def main(argv=None):
         elif args.command == "flush":
             ids = engine.flush()
             result = {"moved": len(ids), "ids": ids, "refinement": engine.last_refinement}
-        print(json.dumps(result, allow_nan=False, sort_keys=True) if args.json else render(result))
+        _os_compat.emit_line(json.dumps(result, allow_nan=False, sort_keys=True) if args.json else render(result))
         return 0
     except KeyboardInterrupt:
         from .writes import WriteCancelled
         error = WriteCancelled(args.state_dir or Path.cwd(), args.command, "interrupted")
-        print(json.dumps({"error": error.as_dict()}) if args.json else f"howhard: {error}", file=sys.stderr)
+        _os_compat.emit_line(json.dumps({"error": error.as_dict()}) if args.json else f"howhard: {error}", sys.stderr)
         return 130
     except (HowHardError, OSError) as exc:
         from .writes import WriteError
         from .request_state import StaleRequest
         if args.json and isinstance(exc, (WriteError, StaleRequest)):
-            print(json.dumps({"error": exc.as_dict()}), file=sys.stderr)
+            _os_compat.emit_line(json.dumps({"error": exc.as_dict()}), sys.stderr)
             return 2
-        print(f"howhard: {exc}", file=sys.stderr)
+        _os_compat.emit_line(f"howhard: {exc}", sys.stderr)
         return 2

@@ -11,6 +11,7 @@ import tomllib
 from stat import S_ISREG
 
 
+from . import _os_compat
 from .config import packaged
 from .validation import HowHardError, keys, number
 
@@ -96,10 +97,18 @@ def validate_project(value):
 
 
 def git(directory, *args):
+    target = _os_compat.strip_win32_extended_prefix(os.fspath(directory))
     try:
-        result = subprocess.run(["git", "--no-optional-locks", "-C", str(directory), *args], capture_output=True, timeout=5)
+        result = subprocess.run(["git", "--no-optional-locks", "-C", target, *args], capture_output=True, timeout=5)
         return result.stdout if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _safe_resolve(path, *, is_win32=False):
+    try:
+        return _os_compat.resolve_path(path, is_win32=is_win32)
+    except OSError:
         return None
 
 
@@ -111,10 +120,11 @@ def capture_project(config, overrides=None, *, required_path=None):
         if "format" in overrides:
             return json.loads(canonical(validate_project(overrides)))
         validate_parameters(overrides)
-    root = config.project_root
-    state_root = config.state_root.resolve()
-    excluded = {config.path(s["path"]).resolve() for s in config.data["logs"]}
-    excluded.add(config.path(config.data["journal"]).resolve())
+    win32 = _os_compat.is_win32_platform()
+    root = _os_compat.resolve_path(config.project_root, is_win32=win32)
+    state_root = _os_compat.resolve_path(config.state_root, is_win32=win32)
+    excluded = {_os_compat.resolve_path(config.path(s["path"]), is_win32=win32) for s in config.data["logs"]}
+    excluded.add(_os_compat.resolve_path(config.path(config.data["journal"]), is_win32=win32))
     listing = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
     included = {os.fsdecode(p) for p in listing.split(b"\0") if p} if listing is not None else None
     def candidates():
@@ -123,22 +133,42 @@ def capture_project(config, overrides=None, *, required_path=None):
                 yield Path(name), root / name
         else:
             for current, dirs, files in os.walk(root, followlinks=False):
-                dirs[:] = sorted(d for d in dirs if d not in IGNORED and not d.startswith(".venv") and not d.endswith(".egg-info") and not (Path(current) / d).is_symlink() and not (Path(current) / d).resolve().is_relative_to(state_root))
+                kept = []
+                for d in sorted(dirs):
+                    if _os_compat.is_ignored_part(d, IGNORED, is_win32=win32):
+                        continue
+                    sub = Path(current) / d
+                    if _os_compat.is_link_or_junction(sub):
+                        continue
+                    sub_resolved = _safe_resolve(sub, is_win32=win32)
+                    if sub_resolved is None or _os_compat.is_same_or_subpath(sub_resolved, state_root, is_win32=win32):
+                        continue
+                    kept.append(d)
+                dirs[:] = kept
                 for name in sorted(files):
                     path = Path(current) / name
                     yield path.relative_to(root), path
 
-    paths, truncated = [], False
+    paths, resolved_paths, truncated = [], set(), False
     for relative, path in candidates():
-        if any(part in IGNORED or part.startswith(".venv") or part.endswith(".egg-info") for part in relative.parts):
+        if any(_os_compat.is_ignored_part(part, IGNORED, is_win32=win32) for part in relative.parts):
             continue
-        if path.is_symlink() or path.resolve() in excluded or path.resolve().is_relative_to(state_root) or not path.resolve().is_relative_to(root):
+        if _os_compat.is_link_or_junction(path):
+            continue
+        resolved = _safe_resolve(path, is_win32=win32)
+        if (
+            resolved is None
+            or resolved in excluded
+            or _os_compat.is_same_or_subpath(resolved, state_root, is_win32=win32)
+            or not _os_compat.is_same_or_subpath(resolved, root, is_win32=win32)
+        ):
             continue
         paths.append((relative, path))
+        resolved_paths.add(resolved)
         if len(paths) >= SETTINGS["file_limit"]:
             truncated = True
             break
-    if required_path is not None and required_path.resolve() not in {path.resolve() for _, path in paths}:
+    if required_path is not None and _os_compat.resolve_path(required_path, is_win32=win32) not in resolved_paths:
         raise HowHardError("retrieval.path: file is outside the captured snapshot (ignored, excluded or beyond the scan limit)")
     params = {key: 0 for key in COUNTS}
     params.update({key: False for key in FLAGS}, coverage=None)
@@ -167,7 +197,7 @@ def capture_project(config, overrides=None, *, required_path=None):
             try:
                 content = path.open("rb")
                 with content:
-                    descriptor = content.read(SETTINGS["text_limit"]).decode("utf-8", errors="replace")
+                    descriptor = content.read(SETTINGS["text_limit"]).decode("utf-8", errors="replace").replace("\r\n", "\n")
                 descriptors.append((relative.as_posix(), descriptor))
                 if name == "pyproject.toml":
                     params["has_typing"] |= "[tool.mypy" in descriptor or "[tool.pyright" in descriptor
@@ -182,8 +212,15 @@ def capture_project(config, overrides=None, *, required_path=None):
         staged = git(root, "diff", "--cached", "--name-only", "-z", "--no-renames")
         if staged is not None:
             changed_paths.update(os.fsdecode(p) for p in staged.split(b"\0") if p)
-        changed_paths = {p for p in changed_paths if (root / p).resolve() not in excluded and not (root / p).resolve().is_relative_to(state_root) and
-                         not any(part in IGNORED or part.startswith(".venv") or part.endswith(".egg-info") for part in Path(p).parts)}
+        kept_changed = set()
+        for p in changed_paths:
+            if any(_os_compat.is_ignored_part(part, IGNORED, is_win32=win32) for part in Path(p).parts):
+                continue
+            resolved_p = _safe_resolve(root / p, is_win32=win32)
+            if resolved_p is None or resolved_p in excluded or _os_compat.is_same_or_subpath(resolved_p, state_root, is_win32=win32):
+                continue
+            kept_changed.add(p)
+        changed_paths = kept_changed
         params["changed_files"] = len(changed_paths)
     revision = git(root, "rev-parse", "--verify", "HEAD")
     revision = revision.decode().strip() if revision else None
@@ -191,7 +228,7 @@ def capture_project(config, overrides=None, *, required_path=None):
     for _, path in sorted(sources)[:SETTINGS["source_files"]]:
         try:
             with path.open("rb") as handle:
-                snippets.append(handle.read(SETTINGS["source_chars"]).decode("utf-8", errors="replace"))
+                snippets.append(handle.read(SETTINGS["source_chars"]).decode("utf-8", errors="replace").replace("\r\n", "\n"))
         except OSError:
             continue
     budget = SETTINGS["text_limit"] // 2
@@ -213,7 +250,7 @@ def capture_project(config, overrides=None, *, required_path=None):
     description = next((path for relative, path in paths if relative == Path(DESCRIPTION_FILE)), None)
     if description is not None:
         try:
-            written = description.read_bytes()[:SETTINGS["text_limit"]].decode("utf-8", errors="replace").strip()
+            written = description.read_bytes()[:SETTINGS["text_limit"]].decode("utf-8-sig", errors="replace").replace("\r\n", "\n").strip()
         except OSError:
             written = ""
         if written:
@@ -259,7 +296,8 @@ def _documents(text):
     if not text.startswith(FILE_MARK):
         return None
     documents, path, lines = [], None, []
-    for line in text.split("\n"):
+    for raw_line in text.split("\n"):
+        line = raw_line.rstrip("\r")
         if line.startswith(FILE_MARK):
             if path is not None:
                 documents.append((path, "\n".join(lines), line != FILE_MARK + "…"))

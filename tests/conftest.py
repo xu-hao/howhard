@@ -12,6 +12,7 @@ def offline_llm_by_default(monkeypatch, tmp_path_factory):
     # No test invokes an authenticated model. The subprocess adapter is a protocol double.
     import sys
     monkeypatch.delenv("HOWHARD_LLM", raising=False)
+    monkeypatch.delenv("HOWHARD_STATE_DIR", raising=False)
     script = tmp_path_factory.mktemp("fixture-model") / "provider.py"
     script.write_text('''import json,sys
 r=json.load(sys.stdin)["request"]

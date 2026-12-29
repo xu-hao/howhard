@@ -3,11 +3,13 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 from importlib.resources import files
-from pathlib import Path, PurePosixPath
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sys
 import tomllib
 
+from . import _os_compat
 from .validation import HowHardError, keys, number, table, text
 from .writes import WritePolicy
 
@@ -34,12 +36,12 @@ def packaged(name):
 
 def notice(message):
     """One line on standard error about an accepted setting that is no longer read."""
-    print(f"howhard: notice: {message}", file=sys.stderr)
+    _os_compat.emit_line(f"howhard: notice: {message}", sys.stderr)
 
 
 def parse_toml(data, where):
     try:
-        return tomllib.loads(data.decode("utf-8"))
+        return tomllib.loads(data.decode("utf-8-sig"))
     except (UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise HowHardError(f"{where}: {exc}") from exc
 
@@ -87,36 +89,41 @@ class Config:
     unrefined: dict = field(default_factory=dict)
 
     def path(self, value):
-        relative = Path(text(value, "path"))
-        if relative.parts[:1] == (".howhard",) and self.state_root is not None:
-            return self.state_root.joinpath(*relative.parts[1:])
-        return self.base / relative
+        raw = text(value, "path")
+        return _os_compat.join_config_path(self.base, raw, state_root=self.state_root)
 
     @property
     def task_types(self):
         return self.data.get("task_types", {})
 
     def validate_paths(self):
+        win32 = _os_compat.is_win32_platform()
         names = [log["path"] for log in self.data["logs"]]
         names.append(self.data["journal"])
         names.append(str(self.path(self.data["journal"]).with_suffix(".lock")))
-        paths = [self.path(name).resolve() for name in names]
-        if len(set(paths)) != len(paths):
+        paths = [_os_compat.resolve_path(self.path(name), is_win32=win32) for name in names]
+        keys_ = [PureWindowsPath(os.fspath(p)) if win32 else p for p in paths]
+        if len(set(keys_)) != len(keys_):
             raise HowHardError("config paths: logs, journal and lock files must be distinct")
         reserved = {self.state_root / "storage.lock", self.state_root / "write-queue.lock"}
-        if any(p in reserved or p.is_relative_to(self.state_root / "write-queue") for p in paths):
+        if any(
+            any(_os_compat.same_path_text(p, r, is_win32=win32) for r in reserved)
+            or _os_compat.is_same_or_subpath(p, self.state_root / "write-queue", is_win32=win32)
+            for p in paths
+        ):
             raise HowHardError("config paths: logs and journal must not overlap backend write coordination")
 
 
 def load_config(path=None, *, directory=None, state_directory=None):
-    base = Path(directory or Path.cwd()).resolve()
+    win32 = _os_compat.is_win32_platform()
+    base = _os_compat.resolve_path(directory or Path.cwd(), is_win32=win32, expand_user=win32 and directory is not None)
     if path is None and (base / "howhard.toml").is_file():
         path = base / "howhard.toml"
     default = parse_toml(packaged("default_config.toml"), "default config")
     raw = b""
     file_keys = frozenset()
     if path is not None:
-        path = Path(path).resolve()
+        path = _os_compat.resolve_path(path, is_win32=win32, expand_user=win32)
         base = path.parent
         raw = path.read_bytes()
         overrides = parse_toml(raw, str(path))
@@ -153,10 +160,16 @@ def load_config(path=None, *, directory=None, state_directory=None):
         keys(log, ["path", "project"], where="config.logs")
         text(log["path"], "logs.path")
         text(log["project"], "logs.project", label=True)
-        paths.append((base / log["path"]).resolve())
+        resolved_log = _os_compat.resolve_path(
+            _os_compat.join_config_path(base, log["path"], is_win32=win32), is_win32=win32
+        )
+        paths.append(PureWindowsPath(os.fspath(resolved_log)) if win32 else resolved_log)
     if data["logs"][0]["project"] != data["project"]:
         raise HowHardError("logs[0].project must match config.project (flush destination)")
-    paths.append((base / data["journal"]).resolve())
+    resolved_journal = _os_compat.resolve_path(
+        _os_compat.join_config_path(base, data["journal"], is_win32=win32), is_win32=win32
+    )
+    paths.append(PureWindowsPath(os.fspath(resolved_journal)) if win32 else resolved_journal)
     if len(set(paths)) != len(paths):
         raise HowHardError("config paths: logs and journal must be distinct")
     for cls, spec in data["classes"].items():
@@ -191,10 +204,19 @@ def load_config(path=None, *, directory=None, state_directory=None):
         for name, candidates in data["inventories"].items():
             text(name, "inventory name", label=True)
             data["inventories"][name] = preflight(config, candidates)
-    from .state import roots
-    project = Path(directory).resolve() if directory is not None else base
-    # Explicit configuration owns its relative data paths and supplemental store.
-    selected_state = state_directory if state_directory is not None else base / ".howhard" if path is not None else None
+    from .state import env_state_directory, roots
+    project = _os_compat.resolve_path(directory, is_win32=win32, expand_user=win32) if directory is not None else base
+    env_store = env_state_directory() if state_directory is None else None
+    # Explicit configuration owns its relative data paths and supplemental store unless overridden.
+    selected_state = (
+        state_directory
+        if state_directory is not None
+        else env_store
+        if env_store is not None
+        else base / ".howhard"
+        if path is not None
+        else None
+    )
     config.project_root, config.state_root, config.identity_path, config.project_identity = roots(project, explicit=path is not None, state_directory=selected_state)
     config.validate_paths()
     return config

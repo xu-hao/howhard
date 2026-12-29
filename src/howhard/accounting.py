@@ -745,7 +745,8 @@ def collect(manifest):
         if not stat.S_ISREG(path.stat().st_mode):
             raise HowHardError('usage source: bounded regular file required')
         # Nonblocking open plus fstat also closes a regular-file-to-FIFO replacement race.
-        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0)
+        descriptor = os.open(path, flags)
         with os.fdopen(descriptor, 'rb') as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise HowHardError('usage source: bounded regular file required')

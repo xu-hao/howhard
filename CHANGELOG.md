@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Resolve project state, normalize scratch paths, and harden Windows runtime I/O (#243).**
+  Extend `src/howhard/_os_compat.py` and `src/howhard/state.py` to normalize Windows drive
+  letters, `/` and `\` separators, `%VAR%` environment placeholders (`%LOCALAPPDATA%`,
+  `%TEMP%`, `%USERPROFILE%`), `\\?\` extended-length prefixes, UTF-8 Git common-directory
+  discovery, `HOWHARD_STATE_DIR` overrides, `state.user_state_root()` /
+  `state.scratch_roots()`, and directory-junction capture/retrieval exclusion while keeping
+  POSIX roots unchanged. Update `prototypes.canonical_task_text` to strip Windows temporary
+  and scratch paths (including spaces, Unicode, 8.3/long `%TEMP%` roots, and `\\?\` prefixes)
+  alongside POSIX `/var/tmp` and `/tmp` while preserving ordinary project and application
+  paths. Guard `writes._store_key()` against `os.path.realpath` `OSError` and wrap pre-lock
+  `Path.resolve()`, `current()`, and `Path.exists()` `OSError` failures across
+  `writes.admit()`, `writes.status()`, `storage.reading()`, `storage.locked()`, and
+  `state.check()` in `WriteDependencyError`. Harden Windows runtime I/O for missing
+  `os.O_NONBLOCK` / binary `os.O_BINARY` usage spans, SQLite read-only extended/UNC URIs,
+  drive-relative `project.read` guards, explicit UTF-8 audit reads, UTF-8 BOM + CRLF inputs,
+  and non-UTF-8 (`cp1252`) console streams, and run native Windows path and state tests in CI.
 - **Terminate timed-out provider and skill-check process trees on native Windows (#242).**
   Extend `src/howhard/_os_compat.py` with `run_process_tree` / `make_process_tree_runner`
   and wire `src/howhard/llm.py` (`run_json`) and `scripts/check-skills.py` through it. POSIX

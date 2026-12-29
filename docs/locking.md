@@ -185,20 +185,23 @@ All numbers below were computed directly against `src/howhard/_os_compat.py` and
   unlink triggers bounded unlink retries (`ERROR_ACCESS_DENIED` = `5` fails fast).
 - **Reentrant `admit()` does not create a second ticket or acquire a second lock.**
   Nested calls resolving to the same `(pid, "id", st_dev, st_ino)` (or extended-prefix
-  normalized fallback path when file IDs are zero) yield the existing `Wait` handle
+  normalized fallback path `realpath` -> `abspath` -> `fspath` when file IDs are zero or
+  `os.stat` / `os.path.realpath` raises `OSError`) yield the existing `Wait` handle
   immediately. Distinct case-sensitive NTFS directories carry distinct `(st_dev, st_ino)`
-  values and never share a turn.
+  values and never share a turn. Pre-lock `Path.resolve()`, `current()`, and `state.check()`
+  `OSError` failures across `writes.admit()`, `writes.status()`, `storage.reading()`,
+  `storage.locked()`, and `state.check()` are wrapped within `WriteDependencyError`.
 
 ## Honest limits
 
 - **Local filesystems only.** Like `flock`, `LockFileEx` coordinates processes sharing
   one local OS kernel and local filesystem. Network mounts (NFS, SMB) are outside the
   guarantee and can return different error codes or degrade atomicity.
-- **Scope of issue #241.** This layer covers `src/howhard/writes.py` and its callers
-  (`storage.py`, `state.py`, `retrieval.py`). Provider subprocess-group teardown
-  (`src/howhard/llm.py`), Windows scratch/state path normalization
-  (`src/howhard/prototypes.py`), and end-to-end installed-wheel Windows workflow CI are
-  tracked separately under epic #240.
+- **Scope of issues #241 and #243.** This layer covers `src/howhard/writes.py` and its
+  callers (`storage.py`, `state.py`, `retrieval.py`), Windows state/scratch root discovery,
+  `prototypes.py` scratch-path normalization, and runtime path/encoding/newline handling.
+  Provider subprocess-group teardown (`src/howhard/llm.py`) and end-to-end installed-wheel
+  Windows workflow CI remain tracked separately under epic #240.
 - **No forced lease expiry or cross-process preemption.** A suspended but living process
   still owns its kernel lock; waiting clients stop at their own `--write-timeout`.
 - **Single-file tickets smaller than 2 GiB.** The sentinel byte assumes ticket metadata

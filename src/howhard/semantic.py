@@ -3,13 +3,14 @@
 from copy import deepcopy
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import time
 from datetime import datetime, timezone
 
 import numpy as np
 
+from . import _os_compat
 from .context import DECISION_FORMAT, IGNORED, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, MANIFESTS, SOURCE_SUFFIXES, canonical, digest, reader_context
 from .llm import LLMError, SETTINGS
 from .files import atomic_write
@@ -182,12 +183,28 @@ def tool(engine, request, *, allow_project=True, project_snapshot=None):
         return deepcopy(next(r for r in engine.rows if r["id"] == root["id"]))
     if name == "project.read" and allow_project:
         keys(request, ["tool", "path"], where="LLM retrieval")
-        relative = Path(text(request["path"], "retrieval.path"))
+        raw_rel = text(request["path"], "retrieval.path")
+        win32 = _os_compat.is_win32_platform()
+        if win32:
+            win_rel = PureWindowsPath(raw_rel)
+            if win_rel.is_absolute() or bool(win_rel.drive) or bool(win_rel.root):
+                raise HowHardError("retrieval.path: outside project or excluded state")
+        relative = Path(raw_rel)
         path = engine.config.project_root / relative
-        resolved = path.resolve()
-        if resolved.is_relative_to(engine.config.state_root.resolve()):
+        try:
+            resolved = _os_compat.resolve_path(path, is_win32=win32)
+            state_root = _os_compat.resolve_path(engine.config.state_root, is_win32=win32)
+            project_root = _os_compat.resolve_path(engine.config.project_root, is_win32=win32)
+        except OSError as exc:
+            raise HowHardError(f"retrieval.path: {exc}") from exc
+        if _os_compat.is_link_or_junction(path) or _os_compat.is_same_or_subpath(resolved, state_root, is_win32=win32):
             raise HowHardError("retrieval.path: outside project or excluded backend state")
-        if relative.is_absolute() or not resolved.is_relative_to(engine.config.project_root) or any(p in IGNORED or p.startswith(".venv") for p in relative.parts):
+        rel_parts = PureWindowsPath(raw_rel).parts if win32 else relative.parts
+        if (
+            relative.is_absolute()
+            or not _os_compat.is_same_or_subpath(resolved, project_root, is_win32=win32)
+            or any(_os_compat.is_ignored_part(p, IGNORED, is_win32=win32) for p in rel_parts)
+        ):
             raise HowHardError("retrieval.path: outside project or excluded state")
         if not (resolved.suffix.lower() in SOURCE_SUFFIXES | {".md", ".rst", ".txt"} or resolved.name in MANIFESTS):
             raise HowHardError("retrieval.path: only project source, documentation and manifests may be read")
@@ -199,10 +216,16 @@ def tool(engine, request, *, allow_project=True, project_snapshot=None):
                 raise LLMError("Project changed since the decision snapshot; start a fresh decision instead of reading newer context")
         try:
             with resolved.open("rb") as handle:
-                data = handle.read(32769)
+                data = handle.read(32770)
         except OSError as exc:
             raise HowHardError(f"retrieval.path: {exc}") from exc
-        return {"path": str(relative), "text": data[:32768].decode("utf-8", errors="replace"), "truncated": len(data) > 32768}
+        raw_slice = data[:32769] if data[32767:32769] == b"\r\n" else data[:32768]
+        out_path = PureWindowsPath(raw_rel).as_posix() if win32 else relative.as_posix()
+        return {
+            "path": out_path,
+            "text": raw_slice.decode("utf-8", errors="replace").replace("\r\n", "\n"),
+            "truncated": len(data) > len(raw_slice),
+        }
     raise HowHardError(f"LLM retrieval: unknown or unavailable tool {name!r}")
 
 
