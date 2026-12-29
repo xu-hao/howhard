@@ -338,13 +338,37 @@ def configure_win32_process_kernel32(kernel32):
     return kernel32
 
 
+def _close_stdin(process):
+    stdin = getattr(process, "stdin", None)
+    if stdin is not None:
+        try:
+            stdin.close()
+        except OSError:
+            pass
+
+
+def _close_all_streams(process):
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, name, None)
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
 def _drain_process(process, drain_timeout):
     """Drain subprocess pipes with a bounded timeout so leaked descriptors cannot hang EOF."""
     try:
         process.communicate(timeout=drain_timeout)
     except subprocess.TimeoutExpired:
-        for stream in (process.stdin, process.stdout, process.stderr):
-            if stream is not None:
+        for name in ("stdout", "stderr"):
+            stream = getattr(process, name, None)
+            # On Windows, Popen._communicate spawns daemon _readerthread(s) that hold
+            # BufferedReader's C mutex until EOF; calling stream.close() while the
+            # reader thread is alive would block until EOF. Daemon threads close fh at EOF.
+            thread = getattr(process, f"{name}_thread", None)
+            if stream is not None and not (thread is not None and thread.is_alive()):
                 try:
                     stream.close()
                 except OSError:
@@ -353,6 +377,8 @@ def _drain_process(process, drain_timeout):
             process.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
             pass
+    finally:
+        _close_stdin(process)
 
 
 class _PosixProcessTree:
@@ -373,6 +399,7 @@ class _PosixProcessTree:
                 pass
             try:
                 process.communicate(timeout=graceful_timeout)
+                _close_stdin(process)
                 return
             except subprocess.TimeoutExpired:
                 pass
@@ -426,16 +453,22 @@ class _Win32ProcessTree:
             raise _win_error(code, "SetInformationJobObject")
         return job
 
-    def _resume_process(self, pid):
+    def _resume_process(self, pid, *, process=None):
         self._set_last_error(0)
         raw_snap = self._kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
         if raw_snap in INVALID_HANDLES:
             raise _win_error(self._get_last_error(), "CreateToolhelp32Snapshot")
         snap = ctypes.c_void_p(raw_snap)
+        resumed = 0
         try:
             entry = _ThreadEntry32()
             entry.dwSize = ctypes.sizeof(_ThreadEntry32)
+            self._set_last_error(0)
             has_entry = self._kernel32.Thread32First(snap, ctypes.byref(entry))
+            if not has_entry:
+                code = self._get_last_error()
+                if code:
+                    raise _win_error(code, "Thread32First")
             while has_entry:
                 if entry.th32OwnerProcessID == pid:
                     self._set_last_error(0)
@@ -448,11 +481,15 @@ class _Win32ProcessTree:
                         prev = self._kernel32.ResumeThread(thread)
                         if prev == 0xFFFF_FFFF:
                             raise _win_error(self._get_last_error(), "ResumeThread")
+                        resumed += 1
                     finally:
                         self._kernel32.CloseHandle(thread)
                 entry = _ThreadEntry32()
                 entry.dwSize = ctypes.sizeof(_ThreadEntry32)
+                self._set_last_error(0)
                 has_entry = self._kernel32.Thread32Next(snap, ctypes.byref(entry))
+            if resumed == 0 and (process is None or process.poll() is None):
+                raise OSError(errno.ESRCH, f"no threads resumed for suspended process {pid}")
         finally:
             self._kernel32.CloseHandle(snap)
 
@@ -477,10 +514,10 @@ class _Win32ProcessTree:
                     # Legacy pre-Win8 or restricted nested-job sandbox: release the
                     # empty job handle and fall back to direct child termination.
                     self.close()
-                    self._resume_process(process.pid)
+                    self._resume_process(process.pid, process=process)
                     return process
                 raise _win_error(code, "AssignProcessToJobObject")
-            self._resume_process(process.pid)
+            self._resume_process(process.pid, process=process)
             return process
         except BaseException:
             if self._job is not None:
@@ -493,6 +530,7 @@ class _Win32ProcessTree:
                 process.wait(timeout=1.0)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+            _close_all_streams(process)
             self.close()
             raise
 

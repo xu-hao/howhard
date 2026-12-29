@@ -124,8 +124,12 @@ in Python 3.12:
    wraps it in `LLMError("LLM command could not start: ...")`.
 4. **Leaked pipe write end.** If a process outside the job (e.g., under nested-job
    fallback) keeps `stdout`/`stderr` open after `process.kill()`, `_drain_process` bounds
-   `communicate(timeout=drain_timeout)` to `5.0` seconds, closes the parent's pipe
-   streams, and calls `process.wait(timeout=1.0)` instead of hanging indefinitely.
+   `communicate(timeout=drain_timeout)` to `5.0` seconds, skips `stream.close()` on
+   `stdout`/`stderr` when the corresponding `Popen` `_readerthread` (`stdout_thread` /
+   `stderr_thread`) is still alive (avoiding CPython's `BufferedReader.close()` C-mutex
+   deadlock while the daemon reader thread holds the stream until EOF), always closes
+   `process.stdin` in `finally:`, and calls `process.wait(timeout=1.0)` instead of hanging
+   indefinitely.
 
 ## Non-trigger cases and honest limits
 
@@ -137,6 +141,10 @@ in Python 3.12:
   `AssignProcessToJobObject` fails with `ERROR_ACCESS_DENIED` (`5`), `_Win32ProcessTree`
   closes the empty job handle, resumes the child, and falls back to `process.kill()` on
   timeout (which terminates only the direct child, not grandchildren).
+- **Large `stdin` payloads on Windows.** CPython's Windows `Popen._communicate` writes
+  `input` synchronously via `_stdin_write` before starting `stdout_thread.join(timeout)`,
+  so a provider on Windows that stalls without reading `stdin` when `input` exceeds the
+  ~4 KiB pipe buffer cannot time out until `stdin` drains or closes.
 - **Graceful `SIGTERM` on Windows.** `scripts/check-skills.py` passes
   `graceful_timeout=10` for POSIX `SIGTERM` -> `SIGKILL` escalation. On Windows,
   `TerminateJobObject` terminates the job immediately without a prior `SIGTERM` phase.

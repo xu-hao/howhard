@@ -466,6 +466,126 @@ def test_win32_process_tree_job_creation_and_assignment_error_cleanup():
     assert ("CloseHandle", handles[0]) in log
 
 
+def test_drain_process_does_not_block_on_alive_reader_thread_and_closes_stdin():
+    import threading
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(2.5)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    reader = threading.Thread(target=proc.stdout.read, daemon=True)
+    reader.start()
+    proc.stdout_thread = reader
+    time.sleep(0.05)
+
+    def fake_communicate(timeout=None):
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+
+    proc.communicate = fake_communicate
+    started = time.monotonic()
+    try:
+        _os_compat._drain_process(proc, drain_timeout=0.05)
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5, f"_drain_process blocked for {elapsed:.2f}s on alive reader thread"
+        assert proc.stdin.closed
+        assert not proc.stdout.closed
+        assert proc.stderr.closed
+    finally:
+        proc.kill()
+        proc.wait(timeout=5.0)
+        reader.join(timeout=2.0)
+        if not proc.stdout.closed:
+            proc.stdout.close()
+
+
+def test_win32_spawn_resume_failure_and_pipe_cleanup():
+    # 1. Thread32First failure fails fast, kills child, closes pipes and job handle.
+    fake, log, last_error, handles = _make_fake_kernel32()
+    fake.Thread32First = lambda h_snap, entry_ptr: (last_error.__setitem__(0, _os_compat.ERROR_INVALID_HANDLE), 0)[1]
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeProc:
+        def __init__(self):
+            self.pid = 4242
+            self._handle = handles[1]
+            self.returncode = None
+            self.stdin = FakeStream()
+            self.stdout = FakeStream()
+            self.stderr = FakeStream()
+            self.killed = False
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+            self.returncode = 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    proc_holder = []
+
+    def make_proc(*a, **kw):
+        p = FakeProc()
+        proc_holder.append(p)
+        return p
+
+    with pytest.raises(OSError):
+        _os_compat.run_process_tree(
+            ["dummy.exe"],
+            platform="win32",
+            kernel32=fake,
+            get_last_error=lambda: last_error[0],
+            set_last_error=lambda c: last_error.__setitem__(0, c),
+            popen=make_proc,
+        )
+    p = proc_holder[0]
+    assert p.killed
+    assert p.stdin.closed and p.stdout.closed and p.stderr.closed
+    assert ("CloseHandle", handles[0]) in log
+
+    # 2. Zero matching threads for an alive process fails fast instead of leaving it suspended.
+    fake2, log2, last_error2, handles2 = _make_fake_kernel32()
+
+    def wrong_pid_first(h_snap, entry_ptr):
+        entry = entry_ptr._obj
+        entry.th32OwnerProcessID = 99999
+        entry.th32ThreadID = 9001
+        return 1
+
+    fake2.Thread32First = wrong_pid_first
+    proc_holder2 = []
+
+    def make_proc2(*a, **kw):
+        p2 = FakeProc()
+        p2._handle = handles2[1]
+        proc_holder2.append(p2)
+        return p2
+
+    with pytest.raises(OSError):
+        _os_compat.run_process_tree(
+            ["dummy.exe"],
+            platform="win32",
+            kernel32=fake2,
+            get_last_error=lambda: last_error2[0],
+            set_last_error=lambda c: last_error2.__setitem__(0, c),
+            popen=make_proc2,
+        )
+    p2 = proc_holder2[0]
+    assert p2.killed
+    assert p2.stdin.closed and p2.stdout.closed and p2.stderr.closed
+    assert ("CloseHandle", handles2[0]) in log2
+
+
 def test_real_llm_run_json_kills_grandchild_and_pipe_on_timeout(tmp_path):
     pid_file = tmp_path / "grandchild.pid"
     script = tmp_path / "provider.py"

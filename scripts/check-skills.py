@@ -6,6 +6,7 @@ ordinary Python gate and never installs into global agent directories.
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,8 @@ if not environment.get("npm_config_cache"):
 
 
 def run(project, *arguments):
-    command = ["npx", "--yes", "skills@1.7.4", *arguments]
+    npx = shutil.which("npx") or "npx"
+    command = [npx, "--yes", "skills@1.7.4", *arguments]
     print("$ " + " ".join(command), flush=True)
     process, output, _ = run_process_tree(
         command,

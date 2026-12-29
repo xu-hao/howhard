@@ -28,7 +28,7 @@ class LLMError(HowHardError):
 
 def run_json(argv, payload, *, timeout=None):
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="howhard-inference-") as directory:
+    with tempfile.TemporaryDirectory(prefix="howhard-inference-", ignore_cleanup_errors=True) as directory:
         try:
             process, stdout, stderr = run_process_tree(
                 argv,
