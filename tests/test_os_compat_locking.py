@@ -705,13 +705,36 @@ def test_pinned_ticket_reaping_respects_timeout_and_cancellation(tmp_path, monke
     monkeypatch.setattr(Path, "unlink", always_sharing_violation)
     monkeypatch.setattr(time, "sleep", lambda s: sleep_calls.append(s))
 
+    # 1. Cancellation triggered during pinned-ticket reap raises immediately with zero sleep.
     with pytest.raises(WriteCancelled):
         with writes.admit(
             store,
-            writes.WritePolicy(timeout=0.01, cancel=lambda: cancelled["flag"]),
+            writes.WritePolicy(timeout=5.0, cancel=lambda: cancelled["flag"]),
             operation="cancelled",
         ):
             pytest.fail("must not admit after cancellation during pinned-ticket reap")
+    assert reap_attempts == [f"{1:020d}-{'a' * 24}.json"]
+    assert sleep_calls == []
+
+    # 2. Deadline expiring during pinned-ticket reap (fake clock) raises WriteTimeout with zero sleep.
+    clock = {"now": 100.0}
+    reap_attempts.clear()
+    cancelled["flag"] = False
+
+    def expire_on_reap(self, missing_ok=False):
+        if self.parent == queue_dir and self.name in pinned_names:
+            reap_attempts.append(self.name)
+            clock["now"] += 0.015
+            err = PermissionError(errno.EACCES, "pinned")
+            err.winerror = _os_compat.ERROR_SHARING_VIOLATION
+            raise err
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", expire_on_reap)
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    with pytest.raises(WriteTimeout):
+        with writes.admit(store, writes.WritePolicy(timeout=0.01), operation="expired"):
+            pytest.fail("must not admit after deadline expiry during pinned-ticket reap")
     assert reap_attempts == [f"{1:020d}-{'a' * 24}.json"]
     assert sleep_calls == []
 
