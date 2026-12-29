@@ -115,15 +115,18 @@ def test_canonical_task_text_strips_windows_and_posix_scratch_paths(raw_prompt, 
 
 def test_canonical_task_text_strips_configured_win32_temp_env_roots(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setenv("TEMP", r"E:\CI Scratch\Runner Temp")
-    monkeypatch.setenv("TMP", r"F:\AltTemp")
+    # Include a space-containing TEMP nested under AppData\Local\Temp so longer configured
+    # roots win over the shorter static AppData\Local\Temp prefix.
+    monkeypatch.setenv("TEMP", r"C:\Users\runneradmin\AppData\Local\Temp\Isolated Temp ユニコード")
+    monkeypatch.setenv("TMP", r"E:\CI Scratch\Runner Temp")
     monkeypatch.setenv("LOCALAPPDATA", r"G:\Profiles\Jane Doe\LocalData")
 
     raw = (
-        r"Validate state check using e:/ci scratch/runner temp/job-12/out.log "
-        r"and \\?\F:\AltTemp\trace.json and G:\Profiles\Jane Doe\LocalData\Temp\run.txt"
+        r"Validate state check using C:\Users\runneradmin\AppData\Local\Temp\Isolated Temp ユニコード\job-243\repro.json "
+        r"and e:/ci scratch/runner temp/job-12/out.log "
+        r"and G:\Profiles\Jane Doe\LocalData\Temp\run.txt and src\howhard\state.py"
     )
-    assert canonical_task_text("task", raw) == "Validate state check using and and"
+    assert canonical_task_text("task", raw) == r"Validate state check using and and and src\howhard\state.py"
 
 
 @pytest.mark.parametrize(

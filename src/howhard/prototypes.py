@@ -72,7 +72,7 @@ _WIN_STATIC_SCRATCH_ROOTS = (
 
 
 def _win_scratch_root_pattern(*, is_win32=None, environ=None):
-    parts = list(_WIN_STATIC_SCRATCH_ROOTS)
+    dynamic = []
     if _os_compat.is_win32_platform(is_win32) or environ is not None:
         env = os.environ if environ is None else environ
         lookup = {str(k).upper(): str(v) for k, v in env.items()}
@@ -94,16 +94,21 @@ def _win_scratch_root_pattern(*, is_win32=None, environ=None):
                 except OSError:
                     pass
         seen = set()
+        # Try longer, more specific configured roots before shorter parent prefixes
+        # (for example, %TEMP% nested inside AppData\Local\Temp\<Subdir With Spaces>).
+        cleaned_roots = []
         for raw in raw_roots:
             stripped = _os_compat.strip_win32_extended_prefix(raw, is_win32=True).rstrip("\\/")
             segments = [seg for seg in re.split(r"[\\/]+", stripped) if seg]
-            if not segments:
-                continue
+            if segments:
+                cleaned_roots.append((sum(len(s) for s in segments) + len(segments), segments))
+        cleaned_roots.sort(key=lambda item: -item[0])
+        for _, segments in cleaned_roots:
             expr = r"(?:\\\\\?\\|//\?/)?" + r"[\\/]".join(re.escape(seg) for seg in segments)
             if expr.casefold() not in seen:
                 seen.add(expr.casefold())
-                parts.append(expr)
-    return "(?:" + "|".join(parts) + ")"
+                dynamic.append(expr)
+    return "(?:" + "|".join([*dynamic, *_WIN_STATIC_SCRATCH_ROOTS]) + ")"
 
 
 def canonical_task_text(task_type, raw_text, *, is_win32=None, environ=None):
