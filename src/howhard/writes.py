@@ -127,11 +127,82 @@ def file_lock(path, wait, *, shared=False):
             locker.unlock(handle)
 
 
-def _live(path, locker=None):
+_WIN32_DELETE_PENDING_RETRY_DELAYS = (0.001, 0.002, 0.005, 0.010, 0.020, 0.050, 0.100)
+
+
+def _is_win32_transient_access_error(exc):
+    return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in (
+        None,
+        _os_compat.ERROR_ACCESS_DENIED,
+        _os_compat.ERROR_SHARING_VIOLATION,
+    )
+
+
+def _retry_win32_ticket_io(action, locker, *, wait=None):
+    """Run ticket open/read, tolerating Windows transient delete-pending/sharing races."""
+    if not locker.close_before_unlink():
+        return action()
+    for delay in (*_WIN32_DELETE_PENDING_RETRY_DELAYS, None):
+        try:
+            return action()
+        except PermissionError as exc:
+            if not _is_win32_transient_access_error(exc) or delay is None:
+                raise
+            if wait is not None:
+                wait.check()
+                delay = min(delay, max(0, wait.deadline - time.monotonic()))
+            time.sleep(delay)
+            if wait is not None:
+                wait.check()
+    raise AssertionError("unreachable")
+
+
+@contextmanager
+def _cleanup_queue_lock(path, locker, *, timeout=1.0, max_attempts=80):
+    """Serialize Windows ticket teardown against waiting peers without ever hanging."""
+    handle = None
+    locked = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+b")
+        deadline = time.monotonic() + timeout
+        for attempt in range(max_attempts):
+            try:
+                locker.lock(handle, exclusive=True, blocking=False)
+                locked = True
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or attempt + 1 >= max_attempts:
+                    break
+                time.sleep(min(0.001 * (1 << min(attempt, 4)), 0.025, remaining))
+    except OSError:
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+            handle = None
+    try:
+        yield locked
+    finally:
+        if locked and handle is not None:
+            try:
+                locker.unlock(handle)
+            except OSError:
+                pass
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+
+def _live(path, locker=None, *, wait=None):
     """A closed ticket is abandoned even if its PID was reused. Never unlink a live one."""
     locker = _os_compat.get_locker() if locker is None else locker
     try:
-        with path.open("r+b") as handle:
+        with _retry_win32_ticket_io(lambda: path.open("r+b"), locker, wait=wait) as handle:
             try:
                 locker.lock(handle, exclusive=True, blocking=False)
             except BlockingIOError:
@@ -153,7 +224,7 @@ def status(root):
             if not _live(path, locker):
                 continue
             try:
-                value = json.loads(path.read_bytes())
+                value = json.loads(_retry_win32_ticket_io(path.read_bytes, locker))
             except FileNotFoundError:
                 continue
             except ValueError:
@@ -212,7 +283,7 @@ def admit(root, policy=None, *, operation="write"):
                     wait.check()
                     if path == ticket:
                         break
-                    if _live(path, locker):
+                    if _live(path, locker, wait=wait):
                         ahead = True
                     else:
                         _os_compat.unlink_if_unlocked(
@@ -238,21 +309,23 @@ def admit(root, policy=None, *, operation="write"):
         if token is not None:
             _held.reset(token)
         if locker.close_before_unlink():
-            if ticket_locked and handle is not None:
-                try:
-                    locker.unlock(handle)
-                except OSError as exc:
-                    cleanup_error = cleanup_error or exc
-            if handle is not None:
-                try:
-                    handle.close()
-                except OSError as exc:
-                    cleanup_error = cleanup_error or exc
-            if ticket is not None:
-                try:
-                    _os_compat.unlink_if_unlocked(ticket, is_win32=True)
-                except OSError as exc:
-                    cleanup_error = cleanup_error or exc
+            if handle is not None or ticket is not None:
+                with _cleanup_queue_lock(root / "write-queue.lock", locker):
+                    if ticket_locked and handle is not None:
+                        try:
+                            locker.unlock(handle)
+                        except OSError as exc:
+                            cleanup_error = cleanup_error or exc
+                    if handle is not None:
+                        try:
+                            handle.close()
+                        except OSError as exc:
+                            cleanup_error = cleanup_error or exc
+                    if ticket is not None:
+                        try:
+                            _os_compat.unlink_if_unlocked(ticket, is_win32=True)
+                        except OSError as exc:
+                            cleanup_error = cleanup_error or exc
         else:
             if ticket is not None:
                 try:

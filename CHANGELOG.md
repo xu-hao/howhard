@@ -23,7 +23,11 @@
   adds a Windows Python 3.11 `os.lstat` reparse-tag fallback alongside Python 3.12+
   `Path.is_junction`, `scripts/migrate-payloads.py` refuses junctions on both Python 3.11
   and 3.12+, and `scripts/check-skills.py` verifies installed Claude skill targets/contents
-  inside the disposable project and rejects dangling aliases after removal; `src/howhard/llm.py` uses binary UTF-8
+  inside the disposable project and rejects dangling aliases after removal; `src/howhard/writes.py`
+  serializes Windows ticket teardown (`unlock` -> `close` -> `unlink`) under a bounded
+  `write-queue.lock` guard and tolerates transient Windows `STATUS_DELETE_PENDING`
+  races in `_live()` and `status()` while preserving fail-fast ACL error reporting;
+  `src/howhard/llm.py` uses binary UTF-8
   pipes in `run_json` so non-UTF-8 locales and invalid byte sequences fail cleanly as
   `LLMError`; `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
   place of top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
