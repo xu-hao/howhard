@@ -430,11 +430,8 @@ def test_release_check_rejects_archives_without_the_license(tmp_path, defect, ex
         tracked[defect] = (0o644, json.dumps({"name": "howhard", "version": version}))
     _write_wheel(wheel, wheel_files)
     _write_valid_sdist(sdist, version, tracked)
-    cmd = [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"]
-    if sys.platform == "win32" and member == "howhard-99.88.77/scripts/check" and mode == 0o644:
-        cmd.extend(["--platform", "linux"])
     result = subprocess.run(
-        cmd,
+        [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
         cwd=tmp_path, env=isolated_environment(tmp_path), text=True, encoding="utf-8", errors="replace",
         capture_output=True, timeout=10,
     )
