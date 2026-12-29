@@ -196,13 +196,16 @@ metadata. Native price omission means unknown. `--state-dir PATH` (or the
 supplied; an empty `HOWHARD_STATE_DIR` is refused) redirects standard `.howhard/` data
 paths while honoring custom configured paths, and keeps current project capture separate.
 On native Windows, `%VAR%` environment placeholders (such as `%LOCALAPPDATA%`, `%TEMP%`,
-and `%USERPROFILE%`), `~`, mixed `/` and `\` separators, drive letters, and `\\?\`
-extended-length prefixes are expanded and normalized when resolving state, config, and
-journal paths (`state.user_state_root()` resolves `%LOCALAPPDATA%\howhard` on Windows and
+and `%USERPROFILE%`; an explicitly empty referenced `%VAR%` is refused), `~`, mixed `/`
+and `\` separators, drive letters, and `\\?\` extended-length prefixes are expanded and
+normalized before joining relative paths when resolving state, config, log, and journal
+paths (`state.user_state_root()` resolves `%LOCALAPPDATA%\howhard` on Windows and
 `${XDG_STATE_HOME:-~/.local/state}/howhard` on POSIX; `state.scratch_roots()` resolves the
-active `%TEMP%` / `%TMP%` roots on Windows and `(/var/tmp, /tmp)` on POSIX). Explicit
-configuration without `--state-dir` or `HOWHARD_STATE_DIR` retains its existing data
-locations and policies.
+active `%TEMP%` / `%TMP%` roots on Windows and `(/var/tmp, /tmp)` on POSIX). Existing
+case-sensitive NTFS directories differing only in case are distinguished via
+`os.path.samefile`, while non-existent Windows target paths compare case-insensitively.
+Explicit configuration without `--state-dir` or `HOWHARD_STATE_DIR` retains its existing
+data locations and policies.
 
 
 ## Capability and sampling policy

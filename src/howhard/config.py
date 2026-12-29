@@ -3,7 +3,8 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 from importlib.resources import files
-from pathlib import Path, PurePosixPath
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sys
 import tomllib
@@ -89,24 +90,27 @@ class Config:
 
     def path(self, value):
         raw = text(value, "path")
-        relative = _os_compat.expand_path(raw) if _os_compat.is_win32_platform() else Path(raw)
-        if relative.parts[:1] == (".howhard",) and self.state_root is not None:
-            return self.state_root.joinpath(*relative.parts[1:])
-        return self.base / relative
+        return _os_compat.join_config_path(self.base, raw, state_root=self.state_root)
 
     @property
     def task_types(self):
         return self.data.get("task_types", {})
 
     def validate_paths(self):
+        win32 = _os_compat.is_win32_platform()
         names = [log["path"] for log in self.data["logs"]]
         names.append(self.data["journal"])
         names.append(str(self.path(self.data["journal"]).with_suffix(".lock")))
-        paths = [_os_compat.resolve_path(self.path(name)) for name in names]
-        if len(set(paths)) != len(paths):
+        paths = [_os_compat.resolve_path(self.path(name), is_win32=win32) for name in names]
+        keys_ = [PureWindowsPath(os.fspath(p)) if win32 else p for p in paths]
+        if len(set(keys_)) != len(keys_):
             raise HowHardError("config paths: logs, journal and lock files must be distinct")
         reserved = {self.state_root / "storage.lock", self.state_root / "write-queue.lock"}
-        if any(p in reserved or _os_compat.is_same_or_subpath(p, self.state_root / "write-queue") for p in paths):
+        if any(
+            any(_os_compat.same_path_text(p, r, is_win32=win32) for r in reserved)
+            or _os_compat.is_same_or_subpath(p, self.state_root / "write-queue", is_win32=win32)
+            for p in paths
+        ):
             raise HowHardError("config paths: logs and journal must not overlap backend write coordination")
 
 
@@ -156,10 +160,16 @@ def load_config(path=None, *, directory=None, state_directory=None):
         keys(log, ["path", "project"], where="config.logs")
         text(log["path"], "logs.path")
         text(log["project"], "logs.project", label=True)
-        paths.append(_os_compat.resolve_path(base / log["path"], is_win32=win32))
+        resolved_log = _os_compat.resolve_path(
+            _os_compat.join_config_path(base, log["path"], is_win32=win32), is_win32=win32
+        )
+        paths.append(PureWindowsPath(os.fspath(resolved_log)) if win32 else resolved_log)
     if data["logs"][0]["project"] != data["project"]:
         raise HowHardError("logs[0].project must match config.project (flush destination)")
-    paths.append(_os_compat.resolve_path(base / data["journal"], is_win32=win32))
+    resolved_journal = _os_compat.resolve_path(
+        _os_compat.join_config_path(base, data["journal"], is_win32=win32), is_win32=win32
+    )
+    paths.append(PureWindowsPath(os.fspath(resolved_journal)) if win32 else resolved_journal)
     if len(set(paths)) != len(paths):
         raise HowHardError("config paths: logs and journal must be distinct")
     for cls, spec in data["classes"].items():

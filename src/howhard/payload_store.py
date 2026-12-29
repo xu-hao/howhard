@@ -26,7 +26,7 @@ def _path(config):
 def _connect(config, *, write=False):
     path = _path(config)
     if _os_compat.is_link_or_junction(path):
-        raise HowHardError(f"payload store: refusing symlink at {path}")
+        raise HowHardError(f"payload store: refusing symlink or junction at {path}")
     if not write and not path.is_file():
         return None
     db = None

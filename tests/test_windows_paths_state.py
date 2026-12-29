@@ -648,3 +648,145 @@ def test_native_windows_localappdata_temp_cli_and_directory_move(tmp_path, monke
     assert restored.config.project_identity == engine.config.project_identity
     assert restored.evidence("before-move")["outcome"] == "clean"
 
+
+def test_review_r1_config_journal_and_log_win32_env_expansion(tmp_path, monkeypatch):
+    """[blocking] load_config() must expand %VAR% and ~ in logs/journal before joining with base."""
+    proj = tmp_path / "proj"
+    local_app = tmp_path / "LocalApp"
+    home_dir = tmp_path / "UserHome"
+    proj.mkdir()
+    local_app.mkdir()
+    home_dir.mkdir()
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.setenv("USERPROFILE", str(home_dir))
+
+    (proj / "howhard.toml").write_text(
+        'project = "local"\n'
+        'journal = "%LOCALAPPDATA%\\\\howhard\\\\pending.jsonl"\n'
+        '[[logs]]\n'
+        'path = "~\\\\howhard\\\\outcomes.jsonl"\n'
+        'project = "local"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(directory=proj)
+    assert cfg.path(cfg.data["journal"]).resolve() == (local_app / "howhard" / "pending.jsonl").resolve()
+    assert cfg.path(cfg.data["logs"][0]["path"]).resolve() == (home_dir / "howhard" / "outcomes.jsonl").resolve()
+    assert not str(cfg.path(cfg.data["journal"])).startswith(str(proj))
+
+    # Duplicate log and journal resolving to the same expanded %LOCALAPPDATA% target must be rejected in load_config.
+    dup_proj = tmp_path / "dup-proj"
+    dup_proj.mkdir()
+    (dup_proj / "howhard.toml").write_text(
+        'project = "local"\n'
+        'journal = "%LOCALAPPDATA%\\\\howhard\\\\same.jsonl"\n'
+        '[[logs]]\n'
+        'path = "%localappdata%/howhard/same.jsonl"\n'
+        'project = "local"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(HowHardError, match="distinct"):
+        load_config(directory=dup_proj)
+
+    # Simulated Windows drive-letter %LOCALAPPDATA% on POSIX host must also not prepend proj base.
+    win_drive_proj = tmp_path / "win-drive-proj"
+    win_drive_proj.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local")
+    (win_drive_proj / "howhard.toml").write_text(
+        'project = "local"\n'
+        'journal = "%LOCALAPPDATA%\\\\howhard\\\\pending.jsonl"\n'
+        '[[logs]]\n'
+        'path = "%LOCALAPPDATA%\\\\howhard\\\\outcomes.jsonl"\n'
+        'project = "local"\n',
+        encoding="utf-8",
+    )
+    drive_cfg = load_config(directory=win_drive_proj)
+    assert str(win_drive_proj) not in str(drive_cfg.path(drive_cfg.data["journal"]))
+
+
+def test_review_r1_empty_env_var_fails_closed(tmp_path, monkeypatch):
+    """[non-blocking] Empty %VAR% in path expansion must fail closed instead of resolving to drive root."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", "")
+
+    with pytest.raises(HowHardError, match="LOCALAPPDATA"):
+        load_config(directory=proj, state_directory=r"%LOCALAPPDATA%\howhard")
+
+    monkeypatch.setenv("HOWHARD_STATE_DIR", r"%LOCALAPPDATA%\howhard")
+    with pytest.raises(HowHardError, match="LOCALAPPDATA"):
+        load_config(directory=proj)
+
+
+def test_review_r1_crlf_boundary_truncation_at_32770_bytes(tmp_path):
+    """[non-blocking] >= 32770-byte file with CRLF straddling byte 32767 must report truncated=True."""
+    from howhard import semantic
+
+    proj = tmp_path / "crlf-trunc"
+    proj.mkdir()
+    readme = proj / "README.md"
+    # 32767 'a' bytes + '\r\n' (bytes 32767..32769) + 'Z' (byte 32769) = 32770 bytes total.
+    readme.write_bytes(b"a" * 32767 + b"\r\nZ")
+    engine = Engine(directory=proj)
+    res = semantic.tool(engine, {"tool": "project.read", "path": "README.md"})
+    assert res["truncated"] is True
+    assert res["text"] == "a" * 32767 + "\n"
+
+    # Exact 32769-byte file ending with '\r\n' at bytes 32767..32769 has 32768 normalized chars -> truncated=False.
+    readme.write_bytes(b"a" * 32767 + b"\r\n")
+    engine_exact = Engine(directory=proj)
+    res_exact = semantic.tool(engine_exact, {"tool": "project.read", "path": "README.md"})
+    assert res_exact["truncated"] is False
+    assert res_exact["text"] == "a" * 32767 + "\n"
+
+
+@pytest.mark.parametrize(
+    "raw_prompt,expected",
+    [
+        ("Inspect file:///tmp/repro.json before fix", "Inspect before fix"),
+        ("Inspect file:///var/tmp/wt-243/repro.json before fix", "Inspect before fix"),
+        ("Inspect file:///C:/Temp/repro.json before fix", "Inspect before fix"),
+        ("Inspect file:///C:/Users/Alice/AppData/Local/Temp/repro.json before fix", "Inspect before fix"),
+        ("Check C:\\temp. Next step", "Check . Next step"),
+        ("Check %TMP%! Next step", "Check ! Next step"),
+        # Ordinary paths with Temp prefix must still survive intact.
+        ("Inspect C:\\Temp.bak\\app.py before fix", "Inspect C:\\Temp.bak\\app.py before fix"),
+        ("Inspect https://example.com/tmp/spec.md before fix", "Inspect https://example.com/tmp/spec.md before fix"),
+    ],
+)
+def test_review_r1_file_uri_and_bare_root_punctuation_normalization(raw_prompt, expected):
+    assert canonical_task_text("task", raw_prompt) == expected
+
+
+def test_review_r1_case_sensitive_samefile_and_payload_store_message(tmp_path, monkeypatch):
+    """[non-blocking] same_path_text distinguishes case-sensitive directories via samefile; payload_store names junction."""
+    from howhard import _os_compat
+
+    dir_a = tmp_path / "WorkTreeA"
+    dir_b = tmp_path / "worktreea"
+    dir_a.mkdir()
+    if not dir_b.exists():
+        dir_b.mkdir()
+    if not os.path.samefile(dir_a, dir_b):
+        assert _os_compat.same_path_text(dir_a, dir_b, is_win32=True) is False
+    assert _os_compat.same_path_text(dir_a, dir_a, is_win32=True) is True
+
+    # Simulate distinct file IDs under win32 even on a case-insensitive host.
+    with monkeypatch.context() as m:
+        m.setattr(os.path, "samefile", lambda a, b: False)
+        assert _os_compat.same_path_text(r"C:\Work\TreeA", r"C:\Work\treea", is_win32=True) is False
+
+    # payload_store symlink/junction error message explicitly mentions both symlink and junction.
+    proj = tmp_path / "payload-link-proj"
+    proj.mkdir()
+    cfg = load_config(directory=proj)
+    cfg.state_root.mkdir(parents=True, exist_ok=True)
+    target_db = tmp_path / "outside.sqlite3"
+    target_db.write_bytes(b"")
+    monkeypatch.setattr(_os_compat, "is_link_or_junction", lambda p: Path(p).name == "payloads.sqlite3")
+    with pytest.raises(HowHardError, match="symlink or junction"):
+        payload_store._connect(cfg)
+
+

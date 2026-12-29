@@ -216,7 +216,7 @@ def tool(engine, request, *, allow_project=True, project_snapshot=None):
                 raise LLMError("Project changed since the decision snapshot; start a fresh decision instead of reading newer context")
         try:
             with resolved.open("rb") as handle:
-                data = handle.read(32769)
+                data = handle.read(32770)
         except OSError as exc:
             raise HowHardError(f"retrieval.path: {exc}") from exc
         raw_slice = data[:32769] if data[32767:32769] == b"\r\n" else data[:32768]

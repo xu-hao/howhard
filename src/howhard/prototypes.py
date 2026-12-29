@@ -91,7 +91,7 @@ def _win_scratch_root_pattern(*, is_win32=None, environ=None):
             if os.name == "nt":
                 try:
                     raw_roots.append(os.fspath(_os_compat.resolve_path(raw, is_win32=True, environ=env)))
-                except OSError:
+                except (OSError, HowHardError):
                     pass
         seen = set()
         # Try longer, more specific configured roots before shorter parent prefixes
@@ -125,18 +125,19 @@ def canonical_task_text(task_type, raw_text, *, is_win32=None, environ=None):
     for quote in ('"', "'", "`"):
         q_esc = re.escape(quote)
         value = re.sub(
-            rf"{q_esc}{win_roots}(?:[\\/][^{q_esc}\r\n]*)?{q_esc}",
+            rf"{q_esc}(?:file:///?)?{win_roots}(?:[\\/][^{q_esc}\r\n]*)?{q_esc}",
             quote + quote,
             value,
             flags=re.I,
         )
     value = re.sub(
-        rf"(?<![A-Za-z0-9_.\-/\\]){win_roots}(?:[\\/][^\s\"'`,;)\]]*|(?=$|[\s\"'`,;)\]]))",
+        rf"(?<![A-Za-z0-9_.\-/\\])(?:file:///?)?{win_roots}"
+        rf"(?:[\\/][^\s\"'`,;)\]]*|(?=$|[\s\"'`,;)\]:!?]|\.(?=$|[\s\"'`,;)\].!?])))",
         "",
         value,
         flags=re.I,
     )
-    value = re.sub(r"(?<![A-Za-z0-9_.\-/\\])(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
+    value = re.sub(r"(?<![A-Za-z0-9_.\-/\\])(?:file://)?(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
     value = re.sub(r"(?<!\w)#\d+\b", "", value)
     value = re.sub(
         r"\b(?=[0-9a-f]{7,64}\b)(?:[0-9a-f]*\d[0-9a-f]*|[0-9a-f]{16,64})\b",

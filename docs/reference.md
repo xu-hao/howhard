@@ -1467,11 +1467,14 @@ The current project capture root is independent of the durable state root. `path
 reports both; `--state-dir PATH`, `HOWHARD_STATE_DIR` (when `--state-dir` /
 `state_directory` is omitted; empty values are refused), and `Engine(state_directory=...)`
 support intentional store selection. On native Windows, `%VAR%` placeholders (including
-`%LOCALAPPDATA%`, `%TEMP%`, and `%USERPROFILE%`), `~`, `/` and `\` separators, drive-letter
+`%LOCALAPPDATA%`, `%TEMP%`, and `%USERPROFILE%`; an explicitly empty referenced `%VAR%` is
+refused), `~`, `/` and `\` separators, drive-letter
 casing, and `\\?\` extended-length prefixes are normalized consistently (`state.user_state_root()`
 returns `%LOCALAPPDATA%\howhard` on Windows and `${XDG_STATE_HOME:-~/.local/state}/howhard`
 on POSIX; `state.scratch_roots()` returns the active Windows temporary roots and
-`(/var/tmp, /tmp)` on POSIX); POSIX paths preserve literal `%` characters unchanged.
+`(/var/tmp, /tmp)` on POSIX; existing per-directory case-sensitive NTFS paths are
+distinguished via `os.path.samefile`, while non-existent Windows paths compare
+case-insensitively); POSIX paths preserve literal `%` characters unchanged.
 Fresh zero-config Git worktrees share `howhard` below the repository's
 common Git directory, with current context from the current checkout. Checkout-local
 `.howhard` directories do not override this shared default and are left untouched.

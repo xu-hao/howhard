@@ -61,20 +61,30 @@ def scratch_roots(*, is_win32=None, environ=None, home=None):
             candidates.append(val)
     local = lookup.get("LOCALAPPDATA", "").strip()
     if local:
-        candidates.append(str(_os_compat.expand_path(local, is_win32=True, environ=env) / "Temp"))
+        try:
+            candidates.append(str(_os_compat.expand_path(local, is_win32=True, environ=env) / "Temp"))
+        except HowHardError:
+            pass
     profile = lookup.get("USERPROFILE", "").strip()
     if profile:
-        candidates.append(
-            str(_os_compat.expand_path(profile, is_win32=True, environ=env) / "AppData" / "Local" / "Temp")
-        )
+        try:
+            candidates.append(
+                str(_os_compat.expand_path(profile, is_win32=True, environ=env) / "AppData" / "Local" / "Temp")
+            )
+        except HowHardError:
+            pass
     elif home is not None:
         candidates.append(str(Path(home) / "AppData" / "Local" / "Temp"))
     seen, result = set(), []
     for raw in candidates:
-        variants = [_os_compat.expand_path(raw, is_win32=True, environ=env)]
+        variants = []
+        try:
+            variants.append(_os_compat.expand_path(raw, is_win32=True, environ=env))
+        except HowHardError:
+            continue
         try:
             variants.append(_os_compat.resolve_path(raw, is_win32=True, environ=env, expand_user=True))
-        except OSError:
+        except (OSError, HowHardError):
             pass
         for item in variants:
             key = PureWindowsPath(os.fspath(item)) if os.name == "nt" else os.fspath(item).casefold()
