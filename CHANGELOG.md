@@ -18,6 +18,19 @@
   `os.O_NONBLOCK` / binary `os.O_BINARY` usage spans, SQLite read-only extended/UNC URIs,
   drive-relative `project.read` guards, explicit UTF-8 audit reads, UTF-8 BOM + CRLF inputs,
   and non-UTF-8 (`cp1252`) console streams, and run native Windows path and state tests in CI.
+- **Terminate timed-out provider and skill-check process trees on native Windows (#242).**
+  Extend `src/howhard/_os_compat.py` with `run_process_tree` / `make_process_tree_runner`
+  and wire `src/howhard/llm.py` (`run_json`) and `scripts/check-skills.py` through it. POSIX
+  continues to use `start_new_session=True` and `os.killpg`; Windows uses stdlib `ctypes`
+  Win32 Job Objects (`CreateJobObjectW`, `SetInformationJobObject` with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `AssignProcessToJobObject`, `TerminateJobObject`,
+  `CloseHandle`) with `CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP` creation-time
+  assignment and `CreateToolhelp32Snapshot`/`OpenThread`/`ResumeThread` resumption so
+  immediate descendant spawning has no orphan window, bounded pipe-drain timeouts prevent
+  EOF hangs, nested-job `ERROR_ACCESS_DENIED` (`5`) falls back cleanly, and handles close on
+  every exit path. Add `tests/test_os_compat_process_tree.py` (including real native
+  Windows child + grandchild timeout tests in `.github/workflows/test.yml`) and document the
+  design and limits in `docs/process-trees.md`.
 - **Support native Windows write admission locking via a stdlib OS-compatibility seam (#241).**
   Add `src/howhard/_os_compat.py` moving `fcntl` out of module top-level imports so `howhard`
   and `howhard.writes` import cleanly on `sys.platform == "win32"`. POSIX continues to use
