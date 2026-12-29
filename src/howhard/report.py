@@ -47,7 +47,7 @@ def report(engine):
     events = []
     path = engine.config.state_root / "inference.jsonl"
     if path.exists():
-        for line, value in enumerate(path.read_text().splitlines(), 1):
+        for line, value in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             try:
                 events.append(json.loads(value))
             except ValueError as exc:
@@ -59,7 +59,7 @@ def report(engine):
     decision_path = engine.config.state_root / "decision-events.jsonl"
     if decision_path.exists():
         try:
-            decisions = [json.loads(line) for line in decision_path.read_text().splitlines()]
+            decisions = [json.loads(line) for line in decision_path.read_text(encoding="utf-8").splitlines()]
         except ValueError as exc:
             raise HowHardError(f"{decision_path}: invalid decision audit JSON") from exc
     known_inference = sum(e["cost_usd"] for e in events if e["cost_usd"] is not None)
@@ -154,7 +154,7 @@ def filter_quality(engine, decisions=None):
     from datetime import datetime
     decisions = scorable_decisions(engine) if decisions is None else decisions
     events = engine.config.state_root / "decision-events.jsonl"
-    times = {e["decision_id"]: e["at_utc"] for e in (json.loads(line) for line in events.read_text().splitlines())
+    times = {e["decision_id"]: e["at_utc"] for e in (json.loads(line) for line in events.read_text(encoding="utf-8").splitlines())
              if e.get("decision_id")} if events.exists() else {}
     fit = Counter()
     fit_interrupted = 0

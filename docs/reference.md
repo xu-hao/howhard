@@ -95,7 +95,11 @@ A [task-specific capability filter](capability.md) first reads the full inventor
 Cold-start stateless LLM calls evaluate capability at most once per unseen
 `(prototype, model, effort)` cell, and fine forecasts at most once per unseen
 `(prototype, model, effort, host)`, against the prototype's synthesized
-`(representative_task, representative_context)`, materializing priors, stored forecasts
+`(representative_task, representative_context)` (`canonical_task_text` strips worker
+preambles, issue references, commit hashes, POSIX `/var/tmp` and `/tmp` scratch paths, and
+Windows `%TEMP%` / `AppData\Local\Temp` / `Windows\Temp` / drive `Temp` scratch paths
+across separators, case, Unicode, spaces, and `\\?\` extended prefixes while preserving
+ordinary paths), materializing priors, stored forecasts
 and empirical cell statistics in `payloads.sqlite3`. Stage 1 priors are shared by all
 hosts. A Stage 2 forecast is {ref}`reused only under the host that made it
 <stored-forecasts>`, and the forecasts of several matched prototypes are merged on each
@@ -1460,18 +1464,32 @@ the already-flushed journal entries after comparing their ids with the log.
 ## Capture root and durable state
 
 The current project capture root is independent of the durable state root. `paths --json`
-reports both; `--state-dir PATH` and `Engine(state_directory=...)` support intentional
-store selection. Fresh zero-config Git worktrees share `howhard` below the repository's
+reports both; `--state-dir PATH`, `HOWHARD_STATE_DIR` (when `--state-dir` /
+`state_directory` is omitted; empty values are refused), and `Engine(state_directory=...)`
+support intentional store selection. On native Windows, `%VAR%` placeholders (including
+`%LOCALAPPDATA%`, `%TEMP%`, and `%USERPROFILE%`), `~`, `/` and `\` separators, drive-letter
+casing, and `\\?\` extended-length prefixes are normalized consistently (`state.user_state_root()`
+returns `%LOCALAPPDATA%\howhard` on Windows and `${XDG_STATE_HOME:-~/.local/state}/howhard`
+on POSIX; `state.scratch_roots()` returns the active Windows temporary roots and
+`(/var/tmp, /tmp)` on POSIX); POSIX paths preserve literal `%` characters unchanged.
+Fresh zero-config Git worktrees share `howhard` below the repository's
 common Git directory, with current context from the current checkout. Checkout-local
 `.howhard` directories do not override this shared default and are left untouched.
-Explicit configuration retains its declared paths and policies; plain directories
+Explicit configuration retains its declared paths and policies unless `--state-dir` or
+`HOWHARD_STATE_DIR` overrides the state root; plain directories
 keep local `.howhard`. A stable random project identity lives
 in `howhard-project.json` in the Git common directory, or `.howhard/project.json` for a
 plain folder, independently of a custom store. Moving the project with its metadata
 preserves identity. A claimed store refuses another project's use before cache, registry
-or memory writes. All receipts require that identity and their native inventory/cost
+or memory writes. Filesystem `OSError` failures during `writes.admit()`, `writes.status()`,
+`storage.reading()`, `storage.locked()`, `state.check()`, and `state.identity_locked()`
+(including path resolution and identity/store existence checks) surface as
+`WriteDependencyError` (`write_dependency_failed`), and `writes._store_key()` falls back
+cleanly across `os.stat`, `os.path.realpath`, `os.path.abspath`, and `os.fspath` without
+leaking `OSError`. All receipts require that identity and their native inventory/cost
 policy. The resolved state subtree is excluded from capture and
-`project.read`, including symlink aliases; a state root equal to or containing the capture
+`project.read`, including symlink and Windows directory-junction aliases (and Windows
+drive-relative or root-relative paths); a state root equal to or containing the capture
 root is refused. Prepared calling-agent requests bind the worktree and reject sibling
 retrieve/decide. Requests and receipts use the frozen formats below, and a receipt
 requires its `host`, capability and accepted-result selection state.

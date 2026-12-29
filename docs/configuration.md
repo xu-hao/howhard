@@ -1,9 +1,10 @@
 # Optional advanced configuration
 
 The default workflow requires no file. `howhard.toml` in the current directory is loaded
-when present; `--config PATH` chooses another file. Paths are relative to that file.
-Its settings overlay packaged defaults, so a file states only what it changes.
-Unknown keys are refused. This reference is for integrators, not a user setup checklist.
+when present (UTF-8, with or without a UTF-8 BOM); `--config PATH` chooses another file.
+Paths are relative to that file. Its settings overlay packaged defaults, so a file states
+only what it changes. Unknown keys are refused. This reference is for integrators, not a
+user setup checklist.
 
 (external-router-inventories)=
 ## Inventories for external routers
@@ -190,9 +191,18 @@ resolve a provider.
 
 Native host use does not require this configuration. The skill supplies discovered
 model/control cells through `--candidates`, and the backend owns their minimal historical
-metadata. Native price omission means unknown. `--state-dir` redirects standard `.howhard/` data paths while honoring custom
-configured paths, and keeps current project capture separate. Explicit configuration
-without that override retains its existing data locations and policies.
+metadata. Native price omission means unknown. `--state-dir PATH` (or the
+`HOWHARD_STATE_DIR` environment variable when `--state-dir` / `state_directory` is not
+supplied; an empty `HOWHARD_STATE_DIR` is refused) redirects standard `.howhard/` data
+paths while honoring custom configured paths, and keeps current project capture separate.
+On native Windows, `%VAR%` environment placeholders (such as `%LOCALAPPDATA%`, `%TEMP%`,
+and `%USERPROFILE%`), `~`, mixed `/` and `\` separators, drive letters, and `\\?\`
+extended-length prefixes are expanded and normalized when resolving state, config, and
+journal paths (`state.user_state_root()` resolves `%LOCALAPPDATA%\howhard` on Windows and
+`${XDG_STATE_HOME:-~/.local/state}/howhard` on POSIX; `state.scratch_roots()` resolves the
+active `%TEMP%` / `%TMP%` roots on Windows and `(/var/tmp, /tmp)` on POSIX). Explicit
+configuration without `--state-dir` or `HOWHARD_STATE_DIR` retains its existing data
+locations and policies.
 
 
 ## Capability and sampling policy

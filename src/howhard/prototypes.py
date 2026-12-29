@@ -4,11 +4,13 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 import math
+import os
 import re
 import sqlite3
 
 import numpy as np
 
+from . import _os_compat
 from .accounting import CATEGORIES, total as token_total
 from .context import DECISION_FORMAT, PROJECT_FORMAT, digest, project_description
 from .llm import SETTINGS
@@ -58,7 +60,53 @@ def _sigmoid(x):
     return 1.0 / (1.0 + math.exp(-x))
 
 
-def canonical_task_text(task_type, raw_text):
+_WIN_STATIC_SCRATCH_ROOTS = (
+    r"%(?:TEMP|TMP)%",
+    r"%LOCALAPPDATA%[\\/]Temp",
+    r"%USERPROFILE%[\\/]AppData[\\/]Local[\\/]Temp",
+    r"\$env:(?:TEMP|TMP)",
+    r"(?:\\\\\?\\|//\?/)?[A-Za-z]:[\\/]Users[\\/][^\\/\r\n\"'`,;)\]]{1,128}[\\/]AppData[\\/]Local[\\/]Temp",
+    r"(?:\\\\\?\\|//\?/)?[A-Za-z]:[\\/]Windows[\\/]Temp",
+    r"(?:\\\\\?\\|//\?/)?[A-Za-z]:[\\/](?:Temp|Tmp)",
+)
+
+
+def _win_scratch_root_pattern(*, is_win32=None, environ=None):
+    parts = list(_WIN_STATIC_SCRATCH_ROOTS)
+    if _os_compat.is_win32_platform(is_win32) or environ is not None:
+        env = os.environ if environ is None else environ
+        lookup = {str(k).upper(): str(v) for k, v in env.items()}
+        raw_roots = []
+        for key in ("TEMP", "TMP"):
+            val = lookup.get(key, "").strip()
+            if val:
+                raw_roots.append(val)
+        local = lookup.get("LOCALAPPDATA", "").strip()
+        if local:
+            raw_roots.append(local.rstrip("\\/") + "\\Temp")
+        profile = lookup.get("USERPROFILE", "").strip()
+        if profile:
+            raw_roots.append(profile.rstrip("\\/") + "\\AppData\\Local\\Temp")
+        for raw in list(raw_roots):
+            if os.name == "nt":
+                try:
+                    raw_roots.append(os.fspath(_os_compat.resolve_path(raw, is_win32=True, environ=env)))
+                except OSError:
+                    pass
+        seen = set()
+        for raw in raw_roots:
+            stripped = _os_compat.strip_win32_extended_prefix(raw, is_win32=True).rstrip("\\/")
+            segments = [seg for seg in re.split(r"[\\/]+", stripped) if seg]
+            if not segments:
+                continue
+            expr = r"(?:\\\\\?\\|//\?/)?" + r"[\\/]".join(re.escape(seg) for seg in segments)
+            if expr.casefold() not in seen:
+                seen.add(expr.casefold())
+                parts.append(expr)
+    return "(?:" + "|".join(parts) + ")"
+
+
+def canonical_task_text(task_type, raw_text, *, is_win32=None, environ=None):
     """Deterministically strip one-off ticket/commit/scratch wrappers while keeping task words."""
     value = raw_text if isinstance(raw_text, str) else ""
     value = re.sub(
@@ -68,7 +116,22 @@ def canonical_task_text(task_type, raw_text):
         value,
         flags=re.I,
     )
-    value = re.sub(r"(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
+    win_roots = _win_scratch_root_pattern(is_win32=is_win32, environ=environ)
+    for quote in ('"', "'", "`"):
+        q_esc = re.escape(quote)
+        value = re.sub(
+            rf"{q_esc}{win_roots}(?:[\\/][^{q_esc}\r\n]*)?{q_esc}",
+            quote + quote,
+            value,
+            flags=re.I,
+        )
+    value = re.sub(
+        rf"(?<![A-Za-z0-9_.\-/\\]){win_roots}(?:[\\/][^\s\"'`,;)\]]*|(?=$|[\s\"'`,;)\]]))",
+        "",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(r"(?<![A-Za-z0-9_.\-/\\])(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
     value = re.sub(r"(?<!\w)#\d+\b", "", value)
     value = re.sub(
         r"\b(?=[0-9a-f]{7,64}\b)(?:[0-9a-f]*\d[0-9a-f]*|[0-9a-f]{16,64})\b",

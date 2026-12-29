@@ -74,12 +74,18 @@ _held = ContextVar("howhard_write_turns", default={})
 
 
 def _strip_win32_extended_prefix(text):
-    if os.name == "nt" or sys.platform == "win32":
-        if text[:8].upper() == "\\\\?\\UNC\\":
-            return "\\\\" + text[8:]
-        if text.startswith("\\\\?\\"):
-            return text[4:]
-    return text
+    return _os_compat.strip_win32_extended_prefix(text)
+
+
+def _fallback_path_key(path):
+    try:
+        resolved = os.path.realpath(path)
+    except OSError:
+        try:
+            resolved = os.path.abspath(path)
+        except OSError:
+            resolved = os.fspath(path)
+    return _strip_win32_extended_prefix(resolved)
 
 
 def _store_key(root):
@@ -87,10 +93,10 @@ def _store_key(root):
     try:
         st = os.stat(path)
     except OSError:
-        return (os.getpid(), "path", _strip_win32_extended_prefix(os.path.realpath(path)))
+        return (os.getpid(), "path", _fallback_path_key(path))
     if st.st_dev and st.st_ino:
         return (os.getpid(), "id", st.st_dev, st.st_ino)
-    return (os.getpid(), "path", _strip_win32_extended_prefix(os.path.realpath(path)))
+    return (os.getpid(), "path", _fallback_path_key(path))
 
 
 def current(root):
@@ -138,11 +144,12 @@ def _live(path, locker=None):
 
 def status(root):
     """Nonblocking, observational snapshot; does not create a store or reap tickets."""
-    root = Path(root).resolve()
-    locker = _os_compat.get_locker()
+    target = Path(root)
     entries = []
     try:
-        for path in sorted((root / "write-queue").glob("*.json")):
+        target = _os_compat.resolve_path(target)
+        locker = _os_compat.get_locker()
+        for path in sorted((target / "write-queue").glob("*.json")):
             if not _live(path, locker):
                 continue
             try:
@@ -155,19 +162,25 @@ def status(root):
                             "state": "head" if not entries else "waiting",
                             "waiting_seconds": max(0, time.time() - value["enqueued_at"])})
     except OSError as exc:
-        raise WriteDependencyError(root, "write status", str(exc)) from exc
-    return {"store": str(root), "ordering": "fifo-after-registration", "entries": entries}
+        raise WriteDependencyError(target, "write status", str(exc)) from exc
+    return {"store": str(target), "ordering": "fifo-after-registration", "entries": entries}
 
 
 @contextmanager
 def admit(root, policy=None, *, operation="write"):
-    root = Path(root).resolve()
-    previous = current(root)
+    active_policy = policy or WritePolicy()
+    target = Path(root)
+    try:
+        root = _os_compat.resolve_path(target)
+        target = root
+        previous = current(root)
+        locker = _os_compat.get_locker()
+    except OSError as exc:
+        raise WriteDependencyError(target, operation, str(exc)) from exc
     if previous is not None:
         yield previous
         return
-    locker = _os_compat.get_locker()
-    wait = Wait(root, policy or WritePolicy(), operation)
+    wait = Wait(root, active_policy, operation)
     directory = root / "write-queue"
     ticket, handle, token = None, None, None
     ticket_locked = False

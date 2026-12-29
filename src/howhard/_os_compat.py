@@ -1,8 +1,10 @@
-"""Stdlib OS-compatibility seam for file locking (#241)."""
+"""Stdlib OS-compatibility seam for file locking, paths, and console I/O (#241, #243)."""
 
 import ctypes
 import errno
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
+import re
 import sys
 import threading
 import time
@@ -235,3 +237,144 @@ def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=UNLINK_R
                 return False
             wait_fn(delay)
     return False
+
+
+_WIN32_VAR_RE = re.compile(r"%([^%\r\n]+)%")
+
+
+def is_win32_platform(is_win32=None):
+    return (os.name == "nt" or sys.platform == "win32") if is_win32 is None else bool(is_win32)
+
+
+def strip_win32_extended_prefix(text, *, is_win32=None):
+    value = str(os.fspath(text))
+    if not is_win32_platform(is_win32):
+        return value
+    upper_prefix = value[:8].upper()
+    if upper_prefix == "\\\\?\\UNC\\":
+        return "\\\\" + value[8:]
+    if upper_prefix == "//?/UNC/":
+        return "//" + value[8:]
+    if value.startswith("\\\\?\\") or value.startswith("//?/"):
+        return value[4:]
+    return value
+
+
+def normalize_win32_drive(text, *, is_win32=None):
+    value = str(text)
+    if is_win32_platform(is_win32) and len(value) >= 2 and value[1] == ":" and value[0].isalpha():
+        return value[0].upper() + value[1:]
+    return value
+
+
+def expand_win32_vars(text, environ=None):
+    env = os.environ if environ is None else environ
+    lookup = {str(k).upper(): str(v) for k, v in env.items()}
+    return _WIN32_VAR_RE.sub(lambda m: lookup.get(m.group(1).upper(), m.group(0)), str(text))
+
+
+def expand_path(value, *, is_win32=None, environ=None, expand_user=True):
+    win32 = is_win32_platform(is_win32)
+    if not win32:
+        return Path(value).expanduser() if expand_user else Path(value)
+    env = os.environ if environ is None else environ
+    raw = expand_win32_vars(os.fspath(value), environ=env)
+    raw = strip_win32_extended_prefix(raw, is_win32=True)
+    if expand_user and (raw == "~" or raw.startswith("~/") or raw.startswith("~\\")):
+        lookup = {str(k).upper(): str(v) for k, v in env.items()}
+        home = lookup.get("USERPROFILE") or lookup.get("HOME")
+        if not home and lookup.get("HOMEDRIVE") and lookup.get("HOMEPATH"):
+            home = lookup["HOMEDRIVE"] + lookup["HOMEPATH"]
+        if not home:
+            home = os.fspath(Path.home())
+        raw = strip_win32_extended_prefix(home, is_win32=True).rstrip("\\/") + raw[1:]
+    raw = normalize_win32_drive(raw, is_win32=True)
+    if os.name != "nt":
+        raw = raw.replace("\\", "/")
+    return Path(raw)
+
+
+def resolve_path(value, *, is_win32=None, environ=None, expand_user=False):
+    win32 = is_win32_platform(is_win32)
+    if not win32:
+        path = Path(value).expanduser() if expand_user else Path(value)
+        return path.resolve()
+    expanded = expand_path(value, is_win32=True, environ=environ, expand_user=expand_user)
+    resolved = expanded.resolve()
+    cleaned = normalize_win32_drive(
+        strip_win32_extended_prefix(os.fspath(resolved), is_win32=True),
+        is_win32=True,
+    )
+    if os.name != "nt":
+        cleaned = cleaned.replace("\\", "/")
+    return Path(cleaned)
+
+
+def is_same_or_subpath(child, parent, *, is_win32=None):
+    win32 = is_win32_platform(is_win32)
+    if not win32:
+        return Path(child).is_relative_to(Path(parent))
+    c_str = normalize_win32_drive(strip_win32_extended_prefix(os.fspath(child), is_win32=True), is_win32=True)
+    p_str = normalize_win32_drive(strip_win32_extended_prefix(os.fspath(parent), is_win32=True), is_win32=True)
+    return PureWindowsPath(c_str).is_relative_to(PureWindowsPath(p_str))
+
+
+def same_path_text(first, second, *, is_win32=None):
+    win32 = is_win32_platform(is_win32)
+    if not win32:
+        return str(first) == str(second)
+    a = normalize_win32_drive(strip_win32_extended_prefix(os.fspath(first), is_win32=True), is_win32=True)
+    b = normalize_win32_drive(strip_win32_extended_prefix(os.fspath(second), is_win32=True), is_win32=True)
+    return PureWindowsPath(a) == PureWindowsPath(b)
+
+
+def is_link_or_junction(path):
+    path = Path(path)
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def is_ignored_part(part, ignored_names, *, is_win32=None):
+    if is_win32_platform(is_win32):
+        lowered = part.casefold()
+        return (
+            lowered in {name.casefold() for name in ignored_names}
+            or lowered.startswith(".venv")
+            or lowered.endswith(".egg-info")
+        )
+    return part in ignored_names or part.startswith(".venv") or part.endswith(".egg-info")
+
+
+def sqlite_ro_uri(path, *, is_win32=None):
+    win32 = is_win32_platform(is_win32)
+    if not win32 and not isinstance(path, PureWindowsPath):
+        return Path(path).as_uri() + "?mode=ro"
+    cleaned = normalize_win32_drive(strip_win32_extended_prefix(os.fspath(path), is_win32=True), is_win32=True)
+    is_win_shape = (
+        os.name == "nt"
+        or isinstance(path, PureWindowsPath)
+        or (len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha())
+        or cleaned.startswith("\\\\")
+        or cleaned.startswith("//")
+    )
+    target = PureWindowsPath(cleaned) if is_win_shape else Path(cleaned)
+    uri = target.as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://") :]
+    return uri + "?mode=ro"
+
+
+def emit_line(text, stream=None):
+    target = sys.stdout if stream is None else stream
+    line = f"{text}\n"
+    try:
+        target.write(line)
+    except UnicodeEncodeError:
+        enc = getattr(target, "encoding", None) or "utf-8"
+        safe = line.encode(enc, errors="backslashreplace").decode(enc, errors="replace")
+        target.write(safe)
+    flush = getattr(target, "flush", None)
+    if callable(flush):
+        flush()

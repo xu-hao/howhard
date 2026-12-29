@@ -5,7 +5,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from . import storage
+from . import _os_compat, storage
 from .config import Config, load_config
 from .selector import choose, prepare
 from . import decisions
@@ -84,7 +84,9 @@ class Engine:
                                               state_directory=state_directory or config.state_root)
             self.config.project_root, self.config.state_root, self.config.identity_path, self.config.project_identity = project, store, identity_path, identity
         if journal_path is not None:
-            self.config.data["journal"] = str(Path(journal_path).resolve())
+            self.config.data["journal"] = str(
+                _os_compat.resolve_path(journal_path, expand_user=_os_compat.is_win32_platform())
+            )
         self.config.validate_paths()
         self.llm = llm
         self.backend = {"mode": "explicit", "backend": str(getattr(llm, "identity", type(llm).__name__))} if llm is not None else {"mode": "calling-agent"}
@@ -104,8 +106,13 @@ class Engine:
         self.memory = MemoryStore(self.config, evidence=lambda: {r["id"] for r in self.raw_rows}, retrieval=self.retrieval)
 
     def refresh(self):
+        from .writes import WriteDependencyError
+
         config = self.config
-        claimed = (config.state_root / "store.json").exists()
+        try:
+            claimed = (config.state_root / "store.json").exists()
+        except OSError as exc:
+            raise WriteDependencyError(config.state_root, "store initialize", str(exc)) from exc
         boundary = storage.reading(config) if claimed else storage.locked(config, operation="store initialize")
         with boundary:
             from . import native, refine, state
@@ -375,7 +382,7 @@ class Engine:
         if not isinstance(bundle, dict) or digest(bundle) != request_id or bundle.get("format") != REQUEST_FORMAT:
             raise HowHardError("request_id: request integrity or format mismatch; run `howhard context` again")
         frozen_request(bundle)
-        if bundle["project_root"] != str(self.config.project_root):
+        if not _os_compat.same_path_text(bundle["project_root"], self.config.project_root):
             raise HowHardError("request_id: belongs to another worktree; prepare in the current project")
         from .native import host_name
         host_name(bundle["host"])

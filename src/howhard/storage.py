@@ -20,12 +20,18 @@ ALL_CAUSES = ("depth", "capability", "usage_limit", "provider_error", "host_erro
 
 @contextmanager
 def locked(config, *, operation="storage write"):
+    from . import _os_compat
     from .state import check
-    from .writes import admit, current, file_lock
-    check(config)
-    paths = {config.state_root / "storage.lock", config.path(config.data["journal"]).with_suffix(".lock").resolve()}
-    paths = sorted(paths, key=lambda p: (p != config.state_root / "storage.lock", str(p)))
-    previous = current(config.state_root)
+    from .writes import WriteDependencyError, admit, current, file_lock
+
+    try:
+        check(config)
+        journal_lock = _os_compat.resolve_path(config.path(config.data["journal"]).with_suffix(".lock"))
+        paths = {config.state_root / "storage.lock", journal_lock}
+        paths = sorted(paths, key=lambda p: (p != config.state_root / "storage.lock", str(p)))
+        previous = current(config.state_root)
+    except OSError as exc:
+        raise WriteDependencyError(config.state_root, operation, str(exc)) from exc
     if previous is not None and all(p in previous.storage_locks for p in paths):
         yield
         return
@@ -47,17 +53,20 @@ def locked(config, *, operation="storage write"):
 @contextmanager
 def reading(config):
     """Consistent JSONL snapshots bypass queued writers, waiting only on mutation."""
+    from . import _os_compat
     from .state import check
-    from .writes import current, file_lock, Wait, WriteDependencyError
-    check(config)
-    previous = current(config.state_root)
-    paths = [config.state_root / "storage.lock", config.path(config.data["journal"]).with_suffix(".lock").resolve()]
-    if previous is not None and all(p in previous.storage_locks for p in paths):
-        check(config)
-        yield
-        return
-    wait = Wait(config.state_root, config.write_policy, "storage read")
+    from .writes import Wait, WriteDependencyError, current, file_lock
+
     try:
+        check(config)
+        previous = current(config.state_root)
+        journal_lock = _os_compat.resolve_path(config.path(config.data["journal"]).with_suffix(".lock"))
+        paths = [config.state_root / "storage.lock", journal_lock]
+        if previous is not None and all(p in previous.storage_locks for p in paths):
+            check(config)
+            yield
+            return
+        wait = Wait(config.state_root, config.write_policy, "storage read")
         with ExitStack() as stack:
             for path in dict.fromkeys(paths):
                 if previous is None or path not in previous.storage_locks:

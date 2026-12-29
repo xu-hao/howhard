@@ -8,6 +8,7 @@ import sqlite3
 
 import zstandard as zstd
 
+from . import _os_compat
 from .context import digest
 from .validation import HowHardError
 
@@ -24,13 +25,13 @@ def _path(config):
 
 def _connect(config, *, write=False):
     path = _path(config)
-    if path.is_symlink():
+    if _os_compat.is_link_or_junction(path):
         raise HowHardError(f"payload store: refusing symlink at {path}")
     if not write and not path.is_file():
         return None
     db = None
     try:
-        db = sqlite3.connect(path if write else path.as_uri() + "?mode=ro", uri=not write, timeout=30)
+        db = sqlite3.connect(path if write else _os_compat.sqlite_ro_uri(path), uri=not write, timeout=30)
         if write:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("CREATE TABLE IF NOT EXISTS requests (request_id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
