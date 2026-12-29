@@ -4,12 +4,12 @@ import json
 import hashlib
 import os
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
 import tomllib
 
+from ._os_compat import run_process_tree
 from .config import packaged
 from .validation import HowHardError
 
@@ -30,14 +30,18 @@ def run_json(argv, payload, *, timeout=None):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="howhard-inference-") as directory:
         try:
-            process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       cwd=directory, start_new_session=True, text=True)
-            try:
-                stdout, stderr = process.communicate(json.dumps(payload, ensure_ascii=True, allow_nan=False), timeout=timeout or SETTINGS["timeout_seconds"])
-            except subprocess.TimeoutExpired as exc:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
-                raise LLMError("LLM inference timed out; process group stopped") from exc
+            process, stdout, stderr = run_process_tree(
+                argv,
+                input=json.dumps(payload, ensure_ascii=True, allow_nan=False),
+                timeout=timeout or SETTINGS["timeout_seconds"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=directory,
+                text=True,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LLMError("LLM inference timed out; process group stopped") from exc
         except OSError as exc:
             raise LLMError(f"LLM command could not start: {exc}") from exc
     if process.returncode:

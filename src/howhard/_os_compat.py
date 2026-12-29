@@ -1,8 +1,11 @@
-"""Stdlib OS-compatibility seam for file locking (#241)."""
+"""Stdlib OS-compatibility seam for file locking (#241) and process-tree teardown (#242)."""
 
 import ctypes
 import errno
+import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -235,3 +238,325 @@ def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=UNLINK_R
                 return False
             wait_fn(delay)
     return False
+
+
+# --- Process-tree teardown (#242) ---
+
+CREATE_SUSPENDED = 0x0000_0004
+CREATE_NEW_PROCESS_GROUP = 0x0000_0200
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x0000_2000
+TH32CS_SNAPTHREAD = 0x0000_0004
+THREAD_SUSPEND_RESUME = 0x0002
+PIPE_DRAIN_TIMEOUT_SECONDS = 5.0
+
+
+class _JobObjectBasicLimitInformation(ctypes.Structure):
+    """Win32 JOBOBJECT_BASIC_LIMIT_INFORMATION ABI layout."""
+
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _IoCounters(ctypes.Structure):
+    """Win32 IO_COUNTERS ABI layout."""
+
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _JobObjectExtendedLimitInformation(ctypes.Structure):
+    """Win32 JOBOBJECT_EXTENDED_LIMIT_INFORMATION ABI layout."""
+
+    _fields_ = [
+        ("BasicLimitInformation", _JobObjectBasicLimitInformation),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _ThreadEntry32(ctypes.Structure):
+    """Win32 THREADENTRY32 ABI layout."""
+
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ThreadID", ctypes.c_uint32),
+        ("th32OwnerProcessID", ctypes.c_uint32),
+        ("tpBasePri", ctypes.c_int32),
+        ("tpDeltaPri", ctypes.c_int32),
+        ("dwFlags", ctypes.c_uint32),
+    ]
+
+
+def configure_win32_process_kernel32(kernel32):
+    """Declare 64-bit-safe ctypes signatures for Win32 Job Object and thread APIs."""
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    ]
+    kernel32.SetInformationJobObject.restype = ctypes.c_int
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+    kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.TerminateJobObject.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    thread_entry_ptr = ctypes.POINTER(_ThreadEntry32)
+    kernel32.Thread32First.argtypes = [ctypes.c_void_p, thread_entry_ptr]
+    kernel32.Thread32First.restype = ctypes.c_int
+    kernel32.Thread32Next.argtypes = [ctypes.c_void_p, thread_entry_ptr]
+    kernel32.Thread32Next.restype = ctypes.c_int
+    kernel32.OpenThread.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenThread.restype = ctypes.c_void_p
+    kernel32.ResumeThread.argtypes = [ctypes.c_void_p]
+    kernel32.ResumeThread.restype = ctypes.c_uint32
+    return kernel32
+
+
+def _drain_process(process, drain_timeout):
+    """Drain subprocess pipes with a bounded timeout so leaked descriptors cannot hang EOF."""
+    try:
+        process.communicate(timeout=drain_timeout)
+    except subprocess.TimeoutExpired:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+class _PosixProcessTree:
+    """POSIX process-group isolation via start_new_session and os.killpg."""
+
+    def __init__(self, *, popen=None):
+        self._popen = subprocess.Popen if popen is None else popen
+
+    def spawn(self, argv, **popen_kwargs):
+        kwargs = {**popen_kwargs, "start_new_session": True}
+        return self._popen(argv, **kwargs)
+
+    def terminate(self, process, *, graceful_timeout=None, drain_timeout=PIPE_DRAIN_TIMEOUT_SECONDS):
+        if graceful_timeout is not None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.communicate(timeout=graceful_timeout)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        _drain_process(process, drain_timeout)
+
+    def close(self):
+        return None
+
+
+class _Win32ProcessTree:
+    """Win32 Job Object process-tree isolation with suspended creation-time assignment."""
+
+    def __init__(
+        self,
+        *,
+        kernel32=None,
+        get_last_error=None,
+        set_last_error=None,
+        popen=None,
+    ):
+        if kernel32 is None:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32 = configure_win32_process_kernel32(kernel32)
+        self._get_last_error = ctypes.get_last_error if get_last_error is None else get_last_error
+        self._set_last_error = ctypes.set_last_error if set_last_error is None else set_last_error
+        self._popen = subprocess.Popen if popen is None else popen
+        self._job = None
+
+    def _create_job(self):
+        self._set_last_error(0)
+        raw_job = self._kernel32.CreateJobObjectW(None, None)
+        if raw_job in INVALID_HANDLES:
+            raise _win_error(self._get_last_error(), "CreateJobObjectW")
+        job = ctypes.c_void_p(raw_job)
+        info = _JobObjectExtendedLimitInformation()
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        self._set_last_error(0)
+        ok = self._kernel32.SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            code = self._get_last_error()
+            self._kernel32.CloseHandle(job)
+            raise _win_error(code, "SetInformationJobObject")
+        return job
+
+    def _resume_process(self, pid):
+        self._set_last_error(0)
+        raw_snap = self._kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+        if raw_snap in INVALID_HANDLES:
+            raise _win_error(self._get_last_error(), "CreateToolhelp32Snapshot")
+        snap = ctypes.c_void_p(raw_snap)
+        try:
+            entry = _ThreadEntry32()
+            entry.dwSize = ctypes.sizeof(_ThreadEntry32)
+            has_entry = self._kernel32.Thread32First(snap, ctypes.byref(entry))
+            while has_entry:
+                if entry.th32OwnerProcessID == pid:
+                    self._set_last_error(0)
+                    raw_thread = self._kernel32.OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)
+                    if raw_thread in INVALID_HANDLES:
+                        raise _win_error(self._get_last_error(), "OpenThread")
+                    thread = ctypes.c_void_p(raw_thread)
+                    try:
+                        self._set_last_error(0)
+                        prev = self._kernel32.ResumeThread(thread)
+                        if prev == 0xFFFF_FFFF:
+                            raise _win_error(self._get_last_error(), "ResumeThread")
+                    finally:
+                        self._kernel32.CloseHandle(thread)
+                entry = _ThreadEntry32()
+                entry.dwSize = ctypes.sizeof(_ThreadEntry32)
+                has_entry = self._kernel32.Thread32Next(snap, ctypes.byref(entry))
+        finally:
+            self._kernel32.CloseHandle(snap)
+
+    def spawn(self, argv, **popen_kwargs):
+        self._job = self._create_job()
+        flags = popen_kwargs.get("creationflags", 0) | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP
+        kwargs = {**popen_kwargs, "creationflags": flags}
+        try:
+            process = self._popen(argv, **kwargs)
+        except BaseException:
+            self.close()
+            raise
+        try:
+            self._set_last_error(0)
+            ok = self._kernel32.AssignProcessToJobObject(
+                self._job,
+                ctypes.c_void_p(int(process._handle)),
+            )
+            if not ok:
+                code = self._get_last_error()
+                if code == ERROR_ACCESS_DENIED:
+                    # Legacy pre-Win8 or restricted nested-job sandbox: release the
+                    # empty job handle and fall back to direct child termination.
+                    self.close()
+                    self._resume_process(process.pid)
+                    return process
+                raise _win_error(code, "AssignProcessToJobObject")
+            self._resume_process(process.pid)
+            return process
+        except BaseException:
+            if self._job is not None:
+                self._kernel32.TerminateJobObject(self._job, 1)
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            self.close()
+            raise
+
+    def terminate(self, process, *, graceful_timeout=None, drain_timeout=PIPE_DRAIN_TIMEOUT_SECONDS):
+        if self._job is not None:
+            ok = self._kernel32.TerminateJobObject(self._job, 1)
+            if not ok:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+        else:
+            try:
+                process.kill()
+            except OSError:
+                pass
+        _drain_process(process, drain_timeout)
+
+    def close(self):
+        if self._job is not None:
+            self._kernel32.CloseHandle(self._job)
+            self._job = None
+
+
+def make_process_tree_runner(platform=None, **kwargs):
+    target = sys.platform if platform is None else platform
+    if target == "win32":
+        return _Win32ProcessTree(**kwargs)
+    return _PosixProcessTree(**kwargs)
+
+
+def run_process_tree(
+    argv,
+    *,
+    input=None,
+    timeout=None,
+    graceful_timeout=None,
+    drain_timeout=PIPE_DRAIN_TIMEOUT_SECONDS,
+    platform=None,
+    kernel32=None,
+    get_last_error=None,
+    set_last_error=None,
+    popen=None,
+    **popen_kwargs,
+):
+    """Run a subprocess in an isolated process group / Win32 Job Object and stop its tree on error."""
+    kwargs = {}
+    if popen is not None:
+        kwargs["popen"] = popen
+    if (sys.platform if platform is None else platform) == "win32":
+        if kernel32 is not None:
+            kwargs["kernel32"] = kernel32
+        if get_last_error is not None:
+            kwargs["get_last_error"] = get_last_error
+        if set_last_error is not None:
+            kwargs["set_last_error"] = set_last_error
+    runner = make_process_tree_runner(platform=platform, **kwargs)
+    try:
+        process = runner.spawn(argv, **popen_kwargs)
+        try:
+            stdout, stderr = process.communicate(input=input, timeout=timeout)
+        except BaseException:
+            runner.terminate(process, graceful_timeout=graceful_timeout, drain_timeout=drain_timeout)
+            raise
+        return process, stdout, stderr
+    finally:
+        runner.close()
