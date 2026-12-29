@@ -75,7 +75,7 @@ _held = ContextVar("howhard_write_turns", default={})
 
 def _strip_win32_extended_prefix(text):
     if os.name == "nt" or sys.platform == "win32":
-        if text.startswith(("\\\\?\\UNC\\", "\\\\?\\unc\\")):
+        if text[:8].upper() == "\\\\?\\UNC\\":
             return "\\\\" + text[8:]
         if text.startswith("\\\\?\\"):
             return text[4:]
@@ -86,7 +86,7 @@ def _store_key(root):
     path = Path(root)
     try:
         st = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:
         return (os.getpid(), "path", _strip_win32_extended_prefix(os.path.realpath(path)))
     if st.st_dev and st.st_ino:
         return (os.getpid(), "id", st.st_dev, st.st_ino)

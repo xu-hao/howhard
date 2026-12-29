@@ -618,20 +618,23 @@ def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monke
         extended = r"\\?\C:\Store"
         unc_plain = r"\\server\share\Store"
         unc_ext = r"\\?\UNC\server\share\Store"
+        unc_mixed = r"\\?\Unc\server\share\Store"
         real_stat = os.stat
         fake_map = {
             plain: SimpleNamespace(st_dev=0, st_ino=0),
             extended: SimpleNamespace(st_dev=0, st_ino=0),
             unc_plain: SimpleNamespace(st_dev=0, st_ino=0),
             unc_ext: SimpleNamespace(st_dev=0, st_ino=0),
+            unc_mixed: SimpleNamespace(st_dev=0, st_ino=0),
         }
         with monkeypatch.context() as m:
             # Simulate CPython Windows realpath preserving \\?\ prefix and zero st_ino fallback.
             m.setattr(sys, "platform", "win32")
-            m.setattr(os.path, "realpath", lambda p: str(p))
+            m.setattr(os.path, "realpath", lambda p, **kw: str(p))
             m.setattr(os, "stat", lambda p, *a, **kw: fake_map[str(p)] if str(p) in fake_map else real_stat(p, *a, **kw))
             assert writes._store_key(plain) == writes._store_key(extended)
             assert writes._store_key(unc_plain) == writes._store_key(unc_ext)
+            assert writes._store_key(unc_plain) == writes._store_key(unc_mixed)
             # Non-zero (st_dev, st_ino) also identifies the same directory across prefixes.
             fake_map[plain] = SimpleNamespace(st_dev=99, st_ino=12345)
             fake_map[extended] = SimpleNamespace(st_dev=99, st_ino=12345)
@@ -641,8 +644,9 @@ def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monke
     dir_a = tmp_path / "DirA"
     dir_b = tmp_path / "dira"
     dir_a.mkdir()
-    if sys.platform != "win32":
+    if not dir_b.exists():
         dir_b.mkdir()
+    if not os.path.samefile(dir_a, dir_b):
         with writes.admit(dir_a, operation="a") as turn_a:
             assert writes.current(dir_b) is None
             with writes.admit(dir_b, operation="b") as turn_b:
@@ -737,6 +741,29 @@ def test_pinned_ticket_reaping_respects_timeout_and_cancellation(tmp_path, monke
             pytest.fail("must not admit after deadline expiry during pinned-ticket reap")
     assert reap_attempts == [f"{1:020d}-{'a' * 24}.json"]
     assert sleep_calls == []
+
+
+def test_store_key_handles_os_stat_permission_error(tmp_path, monkeypatch):
+    denied = tmp_path / "restricted" / "store"
+    real_stat = os.stat
+    real_mkdir = os.mkdir
+
+    def deny_stat(p, *a, **kw):
+        if str(p) == str(denied):
+            raise PermissionError(errno.EACCES, "stat denied")
+        return real_stat(p, *a, **kw)
+
+    def deny_mkdir(p, *a, **kw):
+        if str(p) == str(denied) or str(p).startswith(str(denied) + os.sep):
+            raise PermissionError(errno.EACCES, "mkdir denied")
+        return real_mkdir(p, *a, **kw)
+
+    monkeypatch.setattr(os, "stat", deny_stat)
+    monkeypatch.setattr(os, "mkdir", deny_mkdir)
+    assert writes.current(denied) is None
+    with pytest.raises(WriteDependencyError):
+        with writes.admit(denied, operation="denied-stat"):
+            pytest.fail("must not admit when stat fails")
 
 
 @pytest.mark.parametrize(
