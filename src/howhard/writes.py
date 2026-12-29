@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-import fcntl
 import json
 import math
 import os
@@ -11,6 +10,7 @@ from pathlib import Path
 import secrets
 import time
 
+from . import _os_compat
 from .validation import HowHardError
 
 
@@ -72,35 +72,48 @@ class Wait:
 _held = ContextVar("howhard_write_turns", default={})
 
 
+def _store_key(root):
+    return (os.getpid(), os.path.normcase(str(Path(root).resolve())))
+
+
 def current(root):
-    return _held.get().get((os.getpid(), str(Path(root).resolve())))
+    return _held.get().get(_store_key(root))
 
 
 @contextmanager
 def file_lock(path, wait, *, shared=False):
+    locker = _os_compat.get_locker()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         while True:
             wait.check()
             try:
-                fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+                locker.lock(handle, exclusive=not shared, blocking=False)
                 break
             except BlockingIOError:
                 wait.pause()
         try:
             yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+        except BaseException:
+            try:
+                locker.unlock(handle)
+            except OSError:
+                pass
+            raise
+        else:
+            locker.unlock(handle)
 
 
-def _live(path):
+def _live(path, locker=None):
     """A closed ticket is abandoned even if its PID was reused. Never unlink a live one."""
+    locker = _os_compat.get_locker() if locker is None else locker
     try:
         with path.open("r+b") as handle:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locker.lock(handle, exclusive=True, blocking=False)
             except BlockingIOError:
                 return True
+            locker.unlock(handle)
     except FileNotFoundError:
         pass
     return False
@@ -109,10 +122,11 @@ def _live(path):
 def status(root):
     """Nonblocking, observational snapshot; does not create a store or reap tickets."""
     root = Path(root).resolve()
+    locker = _os_compat.get_locker()
     entries = []
     try:
         for path in sorted((root / "write-queue").glob("*.json")):
-            if not _live(path):
+            if not _live(path, locker):
                 continue
             try:
                 value = json.loads(path.read_bytes())
@@ -135,9 +149,12 @@ def admit(root, policy=None, *, operation="write"):
     if previous is not None:
         yield previous
         return
+    locker = _os_compat.get_locker()
     wait = Wait(root, policy or WritePolicy(), operation)
     directory = root / "write-queue"
     ticket, handle, token = None, None, None
+    ticket_locked = False
+    failed = False
     try:
         directory.mkdir(parents=True, exist_ok=True)
         with file_lock(root / "write-queue.lock", wait):
@@ -150,7 +167,8 @@ def admit(root, policy=None, *, operation="write"):
                 raise WriteDependencyError(root, operation, "invalid queue ticket name") from exc
             ticket = directory / f"{sequence:020d}-{secrets.token_hex(12)}.json"
             handle = ticket.open("x+b")
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locker.lock(handle, exclusive=True, blocking=False)
+            ticket_locked = True
             wait.ticket = ticket.stem
             metadata = dict(ticket=ticket.stem, pid=os.getpid(), operation=operation,
                             enqueued_at=time.time())
@@ -163,24 +181,42 @@ def admit(root, policy=None, *, operation="write"):
                 for path in sorted(directory.glob("*.json")):
                     if path == ticket:
                         break
-                    if _live(path):
+                    if _live(path, locker):
                         ahead = True
                     else:
-                        path.unlink(missing_ok=True)
+                        _os_compat.unlink_if_unlocked(path, is_win32=locker.close_before_unlink())
                 if not ahead:
                     break
             wait.pause()
-        key = os.getpid(), str(root)
+        key = _store_key(root)
         token = _held.set({**_held.get(), key: wait})
         yield wait
     except OSError as exc:
+        failed = True
         raise WriteDependencyError(root, operation, str(exc), wait.ticket) from exc
+    except BaseException:
+        failed = True
+        raise
     finally:
         if token is not None:
             _held.reset(token)
-        try:
-            if ticket is not None:
-                ticket.unlink(missing_ok=True)
-        finally:
-            if handle is not None:
-                handle.close()
+        if locker.close_before_unlink():
+            try:
+                if ticket_locked and handle is not None:
+                    try:
+                        locker.unlock(handle)
+                    except OSError as exc:
+                        if not failed:
+                            raise WriteDependencyError(root, operation, str(exc), wait.ticket) from exc
+            finally:
+                if handle is not None:
+                    handle.close()
+                if ticket is not None:
+                    _os_compat.unlink_if_unlocked(ticket, is_win32=True)
+        else:
+            try:
+                if ticket is not None:
+                    ticket.unlink(missing_ok=True)
+            finally:
+                if handle is not None:
+                    handle.close()

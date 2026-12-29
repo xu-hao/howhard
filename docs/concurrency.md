@@ -8,7 +8,7 @@ store automatically. Independently selected stores have independent queues.
 ## Admission boundaries
 
 Each store has a FIFO queue in `write-queue/`, protected during registration by
-`write-queue.lock`. A client holds an OS advisory lock on its ticket while waiting and
+`write-queue.lock`. A client holds an OS kernel lock on its ticket while waiting and
 writing. Registration under the short queue guard defines order: no later registered
 writer overtakes a live earlier ticket. Arrival at the guard itself has no ordering
 guarantee. Nested mutations within an admitted operation share that turn. A sequence
@@ -36,7 +36,7 @@ expensive computation. Pretrained model loading/downloads belong to the inferenc
 libraries, outside store admission. A caller-selected receipt export is an ordinary
 output file, outside backend state coordination.
 
-Admitted mutations also hold `storage.lock` and the existing journal advisory lock.
+Admitted mutations also hold `storage.lock` and the existing journal lock.
 This keeps JSONL snapshots consistent, including clients selecting different journals
 inside one store. Evidence and memory readers bypass the FIFO queue and take shared
 data locks; they wait only for an active mutation, with the same bounded waiting policy.
@@ -51,8 +51,11 @@ The independent project identity lock is held only while claiming a new store/an
 not across every operation. Existing independent stores of the same project therefore
 do not serialize their work through that anchor. Identity is checked before admission
 and again after waiting. Use the same updated backend for concurrent clients; FIFO
-admission applies to clients using this protocol. POSIX advisory locks and a local
-filesystem shared by the participating processes are required. This is not a
+admission applies to clients using this protocol. OS kernel locks (POSIX `flock` on
+Linux and macOS, or Win32 `LockFileEx` on native Windows via `src/howhard/_os_compat.py`)
+and a local filesystem shared by the participating processes are required. See
+[cross-platform write admission locking](locking.md) for the sentinel byte-range design,
+open-handle cleanup rules, checked budgets and limits. This is not a
 cross-machine queue or a lease with a forced expiry during a mutation.
 
 ## Waiting, cancellation and failures

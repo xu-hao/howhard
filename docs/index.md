@@ -50,6 +50,8 @@ each method and its operational boundaries in detail.
   quality with chronological trials on genuine work.
 - [Rule retrieval benchmark](rule-benchmark.md) — representation and reranking
   diagnostics, separate from field routing-quality evidence.
+- [Cross-platform write admission locking](locking.md) — POSIX `flock` and Win32
+  `LockFileEx` design, sentinel byte-range locking, error classification and limits.
 
 ```{toctree}
 :hidden:
@@ -61,6 +63,7 @@ semantic-memory
 retrieval
 evaluation
 rule-benchmark
+locking
 ```
 
 ## Reference
