@@ -7,19 +7,23 @@
   Windows portability without weakening POSIX checks: `scripts/verify-wheel.py` resolves
   virtual environment executables portably (`Scripts\python.exe` / `Scripts\howhard.exe`
   on `win32`; `bin/python` / `bin/howhard` on POSIX), isolates Windows and POSIX user/temp
-  environments (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, preserving
-  `SYSTEMROOT`/`WINDIR`/`COMSPEC`/`PATHEXT`), inspects raw `ZipInfo.orig_filename` (and
-  rejects null bytes) so backslash-smuggled wheel entries are refused on Windows too,
-  handles Windows NTFS mode and `CLAUDE.md`
-  plain-file checkout behavior honestly while keeping POSIX archive enforcement strict, and
-  exercises the complete installed synthetic CLI workflow (import, `paths`, `context`,
-  `retrieve`, `decide`, `observe`, `evidence`, `usage collect`/`attach`, warm routing,
-  `memory learn-context`/`learn`/`list`, `names import`, and `report`).
+  environments (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `PIP_*`, and
+  Hugging Face / FastEmbed model caches across venv creation, wheel installation, and CLI
+  execution while preserving `SYSTEMROOT`/`WINDIR`/`COMSPEC`/`PATHEXT`), inspects raw
+  `ZipInfo.orig_filename` (rejecting backslashes, null bytes, drive-qualified paths,
+  duplicate members, and case-insensitive collisions), handles Windows NTFS mode and
+  exact-byte `CLAUDE.md` plain-file checkouts honestly while keeping POSIX archive
+  enforcement strict, and exercises the complete installed synthetic CLI workflow (import,
+  `paths`, `context`, `retrieve`, `decide`, `observe`, `evidence`, `usage collect`/`attach`,
+  warm routing, `memory learn-context`/`learn`/`list`, `names import`, and `report`).
   `scripts/check-plugins.py` adds `--manifests-only` portable static validation of manifests,
-  marketplaces, shared skills, `AGENTS.snippet.md`, `CLAUDE.md`, and the disposable
-  Antigravity payload alongside `shutil.which` + UTF-8 resolution for host-specific
-  `claude`/`agy` CLI checks. `scripts/migrate-payloads.py` and `scripts/check-skills.py`
-  handle Windows junctions and UTF-8 subprocess I/O; `src/howhard/llm.py` uses binary UTF-8
+  marketplaces, shared skills (with strict YAML frontmatter validation), `AGENTS.snippet.md`,
+  exact-byte `CLAUDE.md`, and the disposable Antigravity payload alongside `shutil.which` +
+  UTF-8 resolution for host-specific `claude`/`agy` CLI checks. `howhard._os_compat.is_link_or_junction`
+  adds a Windows Python 3.11 `os.lstat` reparse-tag fallback alongside Python 3.12+
+  `Path.is_junction`, `scripts/migrate-payloads.py` refuses junctions on both Python 3.11
+  and 3.12+, and `scripts/check-skills.py` verifies installed Claude skill targets/contents
+  inside the disposable project and rejects dangling aliases after removal; `src/howhard/llm.py` uses binary UTF-8
   pipes in `run_json` so non-UTF-8 locales and invalid byte sequences fail cleanly as
   `LLMError`; `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
   place of top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory

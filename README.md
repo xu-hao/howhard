@@ -41,12 +41,14 @@ Windows (PowerShell):
 ```powershell
 py -3.11 -m venv .venv-howhard
 .\.venv-howhard\Scripts\Activate.ps1
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.3.3"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@main"
 howhard --version
 ```
 
-Expect `howhard 7.3.3`. Keep the environment active and start your agent from the same
-shell so it can find `howhard`. An existing GUI session may need the absolute path to
+On POSIX, `@v7.3.3` prints `howhard 7.3.3`. Native Windows support landed on `main` after
+`v7.3.3` (`@v7.3.3` still imports POSIX `fcntl`), so install from `@main` (or a later
+tagged release once published). Keep the environment active and start your agent from the
+same shell so it can find `howhard`. An existing GUI session may need the absolute path to
 `.venv-howhard/bin/howhard` (POSIX) or `.venv-howhard\Scripts\howhard.exe` (Windows) in
 your project. On Windows, user-level defaults resolve under `%LOCALAPPDATA%\howhard` and
 temporary/scratch normalization recognizes `%TEMP%` and `%TMP%`.

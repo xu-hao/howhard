@@ -11,21 +11,58 @@ import subprocess
 import sys
 import tempfile
 
-source = Path(__file__).resolve().parents[1]
+SOURCE = Path(__file__).resolve().parents[1]
 try:
     from howhard._os_compat import is_link_or_junction, run_process_tree
 except ModuleNotFoundError:
-    sys.path.insert(0, str(source / "src"))
+    sys.path.insert(0, str(SOURCE / "src"))
     from howhard._os_compat import is_link_or_junction, run_process_tree
 
-agents = ["codex", "claude-code", "antigravity", "antigravity-cli"]
-skills = ["howhard", "attribute-failure"]
-environment = {**os.environ, "DO_NOT_TRACK": "1"}
-if not environment.get("npm_config_cache"):
-    raise SystemExit("Set npm_config_cache to a task-owned temporary directory")
+AGENTS = ["codex", "claude-code", "antigravity", "antigravity-cli"]
+SKILLS = ["howhard", "attribute-failure"]
 
 
-def run(project, *arguments):
+def verify_installed_skill(source: Path, project: Path, skill: str, *, platform: str | None = None) -> None:
+    """Verify both .agents and .claude installed skill contents and link targets stay inside project."""
+    target = sys.platform if platform is None else platform
+    installed = project / ".agents/skills" / skill
+    claude_skill = project / ".claude/skills" / skill
+    expected_root = installed.resolve()
+    project_root = project.resolve()
+    assert expected_root.is_relative_to(project_root), f"{installed} escaped {project_root}"
+
+    if target == "win32":
+        if is_link_or_junction(claude_skill):
+            resolved_claude = claude_skill.resolve()
+            assert resolved_claude == expected_root, (
+                f"{claude_skill} resolved to {resolved_claude}, expected {expected_root}"
+            )
+        else:
+            assert claude_skill.is_dir(), f"{claude_skill} is neither a link/junction nor a directory"
+    else:
+        assert claude_skill.is_symlink(), f"{claude_skill} must be a symlink on POSIX"
+        resolved_claude = claude_skill.resolve()
+        assert resolved_claude == expected_root, (
+            f"{claude_skill} resolved to {resolved_claude}, expected {expected_root}"
+        )
+
+    for original in (source / "skills" / skill).rglob("*"):
+        if original.is_file():
+            relative = original.relative_to(source / "skills" / skill)
+            expected_bytes = original.read_bytes()
+            assert (installed / relative).read_bytes() == expected_bytes, f"Mismatch at {installed / relative}"
+            assert (claude_skill / relative).read_bytes() == expected_bytes, f"Mismatch at {claude_skill / relative}"
+
+
+def verify_removed_skill(project: Path, skill: str) -> None:
+    """Verify neither the installed skill nor any dangling symlink/junction remains after removal."""
+    for location in (project / ".agents/skills" / skill, project / ".claude/skills" / skill):
+        assert not location.exists(), f"Skill directory still exists after removal: {location}"
+        assert not os.path.lexists(location), f"Dangling alias remains after removal: {location}"
+        assert not is_link_or_junction(location), f"Link or junction remains after removal: {location}"
+
+
+def run(project: Path, environment: dict[str, str], *arguments: str) -> str:
     npx = shutil.which("npx") or "npx"
     command = [npx, "--yes", "skills@1.7.4", *arguments]
     print("$ " + " ".join(command), flush=True)
@@ -47,32 +84,31 @@ def run(project, *arguments):
     return output
 
 
-with tempfile.TemporaryDirectory(prefix="howhard-standard-skills-") as temporary:
-    project = Path(temporary)
-    discovered = run(project, "add", str(source), "--list")
-    assert all(skill in discovered for skill in skills)
-    run(project, "add", str(source), "--skill", *skills, "--agent", *agents, "--yes")
-    for skill in skills:
-        installed = project / ".agents/skills" / skill
-        for original in (source / "skills" / skill).rglob("*"):
-            if original.is_file():
-                relative = original.relative_to(source / "skills" / skill)
-                assert (installed / relative).read_bytes() == original.read_bytes()
-        claude_skill = project / ".claude/skills" / skill
-        if sys.platform == "win32":
-            assert is_link_or_junction(claude_skill) or claude_skill.is_dir()
-        else:
-            assert claude_skill.is_symlink()
-    for agent in agents:
-        listed = run(project, "list", "--agent", agent)
-        assert all(skill in listed for skill in skills)
-    run(project, "add", str(source), "--skill", *skills, "--agent", *agents, "--yes")
-    for skill in skills:
-        assert (project / ".agents/skills" / skill / "SKILL.md").read_bytes() == (source / "skills" / skill / "SKILL.md").read_bytes()
-    run(project, "remove", *skills, "--yes")
-    for skill in skills:
-        assert not (project / ".agents/skills" / skill).exists()
-        assert not (project / ".claude/skills" / skill).exists()
-    listed = run(project, "list", "--agent", *agents)
-    assert all(skill not in listed for skill in skills)
-print("Verified both skills' discovery, all four agent IDs, references, repeat and removal")
+def main() -> None:
+    environment = {**os.environ, "DO_NOT_TRACK": "1"}
+    if not environment.get("npm_config_cache"):
+        raise SystemExit("Set npm_config_cache to a task-owned temporary directory")
+
+    with tempfile.TemporaryDirectory(prefix="howhard-standard-skills-") as temporary:
+        project = Path(temporary)
+        discovered = run(project, environment, "add", str(SOURCE), "--list")
+        assert all(skill in discovered for skill in SKILLS)
+        run(project, environment, "add", str(SOURCE), "--skill", *SKILLS, "--agent", *AGENTS, "--yes")
+        for skill in SKILLS:
+            verify_installed_skill(SOURCE, project, skill)
+        for agent in AGENTS:
+            listed = run(project, environment, "list", "--agent", agent)
+            assert all(skill in listed for skill in SKILLS)
+        run(project, environment, "add", str(SOURCE), "--skill", *SKILLS, "--agent", *AGENTS, "--yes")
+        for skill in SKILLS:
+            verify_installed_skill(SOURCE, project, skill)
+        run(project, environment, "remove", *SKILLS, "--yes")
+        for skill in SKILLS:
+            verify_removed_skill(project, skill)
+        listed = run(project, environment, "list", "--agent", *AGENTS)
+        assert all(skill not in listed for skill in SKILLS)
+    print("Verified both skills' discovery, all four agent IDs, references, repeat and removal")
+
+
+if __name__ == "__main__":
+    main()

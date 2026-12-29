@@ -7,7 +7,7 @@ import configparser
 from dataclasses import dataclass
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import stat
 import subprocess
 import sys
@@ -31,6 +31,15 @@ _STRIPPED_ENV_KEYS = frozenset({
     "HOWHARD_LLM",
     "HOWHARD_LLM_COMMAND",
     "HOWHARD_STATE_DIR",
+})
+_MODEL_CACHE_ENV_KEYS = frozenset({
+    "FASTEMBED_CACHE_PATH",
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "HUGGINGFACE_HUB_CACHE",
+    "TRANSFORMERS_CACHE",
+    "SENTENCE_TRANSFORMERS_HOME",
+    "TORCH_HOME",
 })
 _WIN32_PRESERVED_KEYS = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
 
@@ -70,8 +79,32 @@ def isolated_wheel_env(
     root.mkdir(parents=True, exist_ok=True)
     home = root / "home"
     tmp = root / "tmp"
-    home.mkdir(parents=True, exist_ok=True)
-    tmp.mkdir(parents=True, exist_ok=True)
+    pip_cache = root / "pip-cache"
+    model_cache = root / "model-cache"
+    hf_home = model_cache / "hf"
+    hf_hub = hf_home / "hub"
+    fastembed_cache = model_cache / "fastembed"
+    transformers_cache = model_cache / "transformers"
+    st_home = model_cache / "sentence-transformers"
+    torch_home = model_cache / "torch"
+    for directory in (
+        home, tmp, pip_cache, hf_home, hf_hub, fastembed_cache, transformers_cache, st_home, torch_home,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    cache_overrides = {
+        "PIP_CONFIG_FILE": "NUL" if target == "win32" else "/dev/null",
+        "PIP_CACHE_DIR": str(pip_cache),
+        "PIP_NO_CACHE_DIR": "1",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "FASTEMBED_CACHE_PATH": str(fastembed_cache),
+        "HF_HOME": str(hf_home),
+        "HF_HUB_CACHE": str(hf_hub),
+        "HUGGINGFACE_HUB_CACHE": str(hf_hub),
+        "TRANSFORMERS_CACHE": str(transformers_cache),
+        "SENTENCE_TRANSFORMERS_HOME": str(st_home),
+        "TORCH_HOME": str(torch_home),
+    }
 
     if target == "win32":
         appdata = home / "AppData" / "Roaming"
@@ -83,7 +116,13 @@ def isolated_wheel_env(
         preserved_values: dict[str, str] = {}
         for key, value in source.items():
             upper = key.upper()
-            if upper in _STRIPPED_ENV_KEYS or upper in _WIN32_ISOLATED_KEYS or upper.startswith("XDG_"):
+            if (
+                upper in _STRIPPED_ENV_KEYS
+                or upper in _WIN32_ISOLATED_KEYS
+                or upper in _MODEL_CACHE_ENV_KEYS
+                or upper.startswith("XDG_")
+                or upper.startswith("PIP_")
+            ):
                 continue
             if upper in preserved_upper:
                 preserved_values[preserved_upper[upper]] = value
@@ -99,6 +138,7 @@ def isolated_wheel_env(
             "TMP": str(tmp),
             "TMPDIR": str(tmp),
         })
+        env.update(cache_overrides)
         return env
 
     xdg_config = home / ".config"
@@ -110,7 +150,12 @@ def isolated_wheel_env(
     env = {
         key: value
         for key, value in source.items()
-        if key not in _STRIPPED_ENV_KEYS and not key.startswith("XDG_")
+        if (
+            key not in _STRIPPED_ENV_KEYS
+            and key not in _MODEL_CACHE_ENV_KEYS
+            and not key.startswith("XDG_")
+            and not key.startswith("PIP_")
+        )
     }
     env.update({
         "HOME": str(home),
@@ -120,7 +165,18 @@ def isolated_wheel_env(
         "XDG_STATE_HOME": str(xdg_state),
         "XDG_CACHE_HOME": str(xdg_cache),
     })
+    env.update(cache_overrides)
     return env
+
+
+def create_isolated_venv(venv: Path, environment: Mapping[str, str], *, cwd: Path | None = None) -> None:
+    """Create a clean virtual environment with the isolated environment applied."""
+    subprocess.run(
+        [sys.executable, "-m", "venv", str(venv)],
+        cwd=cwd,
+        env=dict(environment),
+        check=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -286,6 +342,10 @@ def archive_member_matches(
 def is_normalized_relative_posix_path(name: str, *, is_directory: bool) -> bool:
     if not name or "\0" in name or "\\" in name or name.startswith("/"):
         return False
+    if len(name) >= 2 and name[0].isascii() and name[0].isalpha() and name[1] == ":":
+        return False
+    if PureWindowsPath(name).drive:
+        return False
     if is_directory and name.endswith("/"):
         name = name[:-1]
         if not name:
@@ -301,6 +361,8 @@ def assert_archive_members(
     platform: str | None = None,
 ) -> None:
     offenders = []
+    seen_exact: set[str] = set()
+    seen_casefold: dict[str, str] = {}
     for item in members:
         if len(item) == 3:
             name, member, reader = item
@@ -315,6 +377,20 @@ def assert_archive_members(
             )
             continue
         lookup_name = name.removesuffix("/") if is_directory else name
+        folded = lookup_name.casefold()
+        if lookup_name in seen_exact:
+            show_kind = member.kind == "unsupported type"
+            offenders.append(f"{name} (stored {member.describe(show_kind)}, duplicate archive member)")
+            continue
+        if folded in seen_casefold:
+            show_kind = member.kind == "unsupported type"
+            prior = seen_casefold[folded]
+            offenders.append(
+                f"{name} (stored {member.describe(show_kind)}, case-insensitive collision with {prior!r})"
+            )
+            continue
+        seen_exact.add(lookup_name)
+        seen_casefold[folded] = lookup_name
         expected = expected_entry(lookup_name, member)
         if not archive_member_matches(member, expected, platform=platform, read_bytes=reader):
             show_kind = member.kind == "unsupported type" or (expected is not None and member.kind != expected.kind)
@@ -408,7 +484,7 @@ def main(*, archives_only: bool = False, platform: str | None = None) -> None:
         )
         environment = isolated_wheel_env(root / "env", platform=target)
         venv = root / "venv"
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+        create_isolated_venv(venv, environment, cwd=project)
         python = venv_executable(venv, "python", platform=target)
         subprocess.run(
             [str(python), "-m", "pip", "install", "--quiet", str(wheel.resolve())],
@@ -574,4 +650,6 @@ def main(*, archives_only: bool = False, platform: str | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archives-only", action="store_true", help="check the archives without installing the wheel")
-    main(archives_only=parser.parse_args().archives_only)
+    parser.add_argument("--platform", default=None, help=argparse.SUPPRESS)
+    cli_args = parser.parse_args()
+    main(archives_only=cli_args.archives_only, platform=cli_args.platform)

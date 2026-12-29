@@ -22,14 +22,16 @@ Windows (PowerShell):
 ```powershell
 py -3.11 -m venv .venv-howhard
 .\.venv-howhard\Scripts\Activate.ps1
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.3.3"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@main"
 howhard --version
 ```
 
-Expect `howhard 7.3.3`. This installs the tagged source release; it does not require a
-PyPI publication, and earlier PyPI distributions use an older protocol. An existing
-store keeps working after the upgrade: read the
-[7.1.0 upgrade notes](changelog.md) first.
+On POSIX, expect `howhard 7.3.3` from the tagged source release (`@v7.3.3`). Native
+Windows support landed on `main` after `v7.3.3` (`@v7.3.3` still imports POSIX `fcntl`),
+so Windows installs should track `@main` (or a later tagged release once published) rather
+than `@v7.3.3`. Installing from Git does not require a PyPI publication, and earlier PyPI
+distributions use an older protocol. An existing store keeps working after the upgrade:
+read the [7.1.0 upgrade notes](changelog.md) first.
 
 Keep this environment active and start your coding agent from the same shell so it
 can find `howhard`. If an existing GUI session cannot find it, configure the absolute

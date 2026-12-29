@@ -130,7 +130,7 @@ def test_context_names_the_commits_when_the_readme_changed_after_the_description
     (tmp_path / "README.md").write_text(README + "\nWidget now also exports statements as PDF.\n")
     git(tmp_path, "commit", "-qam", "readme")
     head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD", "HEAD~1"], capture_output=True, text=True,
-                          check=True).stdout.split()
+                          encoding="utf-8", check=True).stdout.split()
     stale = notice()["stale"]
     assert (stale["readme_commit"], stale["description_commit"]) == (head[0], head[1])
     assert head[0][:12] in stale["notice"] and head[1][:12] in stale["notice"]

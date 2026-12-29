@@ -394,3 +394,348 @@ def test_isolated_cli_synthetic_e2e_import_route_record_and_learn(tmp_path):
 
     stats = cli("report", "--json")
     assert stats["runs"] == 1 and stats["outcomes"]["clean"] == 1
+
+
+def test_windows_docs_do_not_pin_pre_windows_v733_tag():
+    """Documented Windows PowerShell install recipes must not pin v7.3.3 (which imports fcntl)."""
+    for rel in ("README.md", "docs/quickstart.md"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "```powershell" in text, f"{rel} is missing a PowerShell install block"
+        blocks = [chunk.split("```", 1)[0] for chunk in text.split("```powershell")[1:]]
+        install_blocks = [b for b in blocks if "pip install" in b]
+        assert install_blocks, f"{rel} PowerShell block has no pip install command"
+        for block in install_blocks:
+            assert "@v7.3.3" not in block, f"{rel} Windows PowerShell block still pins pre-Windows @v7.3.3"
+            assert "xu-hao/howhard.git@main" in block
+
+
+def test_verify_wheel_rejects_drive_qualified_duplicates_and_case_collisions(tmp_path):
+    """Archive validation refuses drive-qualified paths, duplicate members, and case collisions."""
+    mod = _load_script_module("howhard_verify_wheel_collisions_244", "scripts/verify-wheel.py")
+    Entry = mod.ArchiveEntry
+
+    for bad_path in ("C:/howhard/evil.py", "d:/howhard/evil.py", "C:howhard/evil.py", "c:evil.py", "//server/share/a.py"):
+        assert not mod.is_normalized_relative_posix_path(bad_path, is_directory=False), bad_path
+
+    for plat in ("linux", "win32"):
+        with pytest.raises(AssertionError, match="normalized relative POSIX path"):
+            mod.assert_archive_members(
+                tmp_path / "drive.whl",
+                [("C:/howhard/worker.py", Entry(0o644, "file"), None)],
+                lambda name, _: mod.REGULAR,
+                platform=plat,
+            )
+        with pytest.raises(AssertionError, match="normalized relative POSIX path"):
+            mod.assert_archive_members(
+                tmp_path / "drive-rel.whl",
+                [("C:howhard/worker.py", Entry(0o644, "file"), None)],
+                lambda name, _: mod.REGULAR,
+                platform=plat,
+            )
+        with pytest.raises(AssertionError, match="duplicate"):
+            mod.assert_archive_members(
+                tmp_path / "dup.whl",
+                [
+                    ("howhard/worker.py", Entry(0o644, "file"), None),
+                    ("howhard/worker.py", Entry(0o644, "file"), None),
+                ],
+                lambda name, _: mod.REGULAR,
+                platform=plat,
+            )
+        with pytest.raises(AssertionError, match="case-insensitive collision"):
+            mod.assert_archive_members(
+                tmp_path / "case.whl",
+                [
+                    ("howhard/worker.py", Entry(0o644, "file"), None),
+                    ("howhard/Worker.py", Entry(0o644, "file"), None),
+                ],
+                lambda name, _: mod.REGULAR,
+                platform=plat,
+            )
+
+
+def test_verify_wheel_isolates_pip_model_caches_and_venv_at_subprocess_boundary(tmp_path):
+    """isolated_wheel_env isolates pip and model caches and venv creation receives the isolated env."""
+    mod = _load_script_module("howhard_verify_wheel_pip_iso_244", "scripts/verify-wheel.py")
+    poison = tmp_path / "poison-host"
+    poison.mkdir()
+    poison_env = {
+        **os.environ,
+        "HOME": str(poison / "home"),
+        "USERPROFILE": str(poison / "home"),
+        "APPDATA": str(poison / "appdata"),
+        "LOCALAPPDATA": str(poison / "localappdata"),
+        "XDG_CACHE_HOME": str(poison / "xdg-cache"),
+        "XDG_DATA_HOME": str(poison / "xdg-data"),
+        "XDG_STATE_HOME": str(poison / "xdg-state"),
+        "PIP_CACHE_DIR": str(poison / "pip-cache"),
+        "PIP_CONFIG_FILE": str(poison / "pip.conf"),
+        "PIP_EXTRA_INDEX_URL": "https://poison.invalid/simple",
+        "FASTEMBED_CACHE_PATH": str(poison / "fastembed"),
+        "HF_HOME": str(poison / "hf"),
+        "HF_HUB_CACHE": str(poison / "hf-hub"),
+        "HUGGINGFACE_HUB_CACHE": str(poison / "hf-hub-legacy"),
+        "TRANSFORMERS_CACHE": str(poison / "transformers"),
+        "SENTENCE_TRANSFORMERS_HOME": str(poison / "st"),
+        "TORCH_HOME": str(poison / "torch"),
+    }
+
+    for plat in ("linux", "win32"):
+        iso_root = tmp_path / f"iso-{plat}"
+        iso = mod.isolated_wheel_env(iso_root, base_env=poison_env, platform=plat)
+        assert "PIP_EXTRA_INDEX_URL" not in iso
+        assert iso["PIP_CONFIG_FILE"] == ("NUL" if plat == "win32" else "/dev/null")
+        assert iso["PIP_NO_CACHE_DIR"] == "1"
+        assert iso["PIP_DISABLE_PIP_VERSION_CHECK"] == "1"
+        for cache_key in (
+            "PIP_CACHE_DIR",
+            "FASTEMBED_CACHE_PATH",
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HUGGINGFACE_HUB_CACHE",
+            "TRANSFORMERS_CACHE",
+            "SENTENCE_TRANSFORMERS_HOME",
+            "TORCH_HOME",
+        ):
+            assert cache_key in iso, f"missing {cache_key} for {plat}"
+            assert Path(iso[cache_key]).is_relative_to(iso_root), f"{cache_key} leaked outside {iso_root}"
+            assert str(poison) not in iso[cache_key]
+
+    # Verify verify-wheel.py passes the isolated env into venv creation as well.
+    source_text = (ROOT / "scripts/verify-wheel.py").read_text(encoding="utf-8")
+    assert "create_isolated_venv" in source_text
+
+    # Subprocess boundary probe: create a real venv via create_isolated_venv and check child env + zero host writes.
+    iso_real = tmp_path / "iso-real"
+    env_real = mod.isolated_wheel_env(iso_real, base_env=poison_env)
+    venv_dir = tmp_path / "real-venv"
+    mod.create_isolated_venv(venv_dir, env_real, cwd=tmp_path)
+    py_exe = mod.venv_executable(venv_dir, "python")
+    probe = json.loads(subprocess.check_output(
+        [
+            str(py_exe), "-c",
+            "import json, os; print(json.dumps({k: os.environ.get(k) for k in ("
+            "'PIP_CACHE_DIR','PIP_CONFIG_FILE','PIP_NO_CACHE_DIR','PIP_EXTRA_INDEX_URL',"
+            "'HF_HOME','HF_HUB_CACHE','FASTEMBED_CACHE_PATH','TRANSFORMERS_CACHE','TORCH_HOME')}))",
+        ],
+        cwd=tmp_path,
+        env=env_real,
+        text=True,
+        encoding="utf-8",
+    ))
+    assert probe["PIP_EXTRA_INDEX_URL"] is None
+    assert probe["PIP_NO_CACHE_DIR"] == "1"
+    for key in ("PIP_CACHE_DIR", "HF_HOME", "HF_HUB_CACHE", "FASTEMBED_CACHE_PATH", "TRANSFORMERS_CACHE", "TORCH_HOME"):
+        assert Path(probe[key]).is_relative_to(iso_real)
+
+    # Verify howhard state & retrieval cache lookup inside the isolated env ignores poisoned host dirs
+    # and runs paths/context/decide/observe without writing anything under poison-host.
+    cli_env = {**env_real, "PYTHONPATH": str(ROOT / "src")}
+    cli_proj = tmp_path / "iso-proj"
+    cli_proj.mkdir()
+    cache_probe = json.loads(subprocess.check_output(
+        [
+            sys.executable, "-c",
+            "import json; from pathlib import Path; from howhard import retrieval, state; "
+            "print(json.dumps({"
+            "'user_state_root': str(state.user_state_root()), "
+            "'fastembed_cache': retrieval._fastembed_local_cache(Path('nonexistent-local')), "
+            "'hf_cache': retrieval._hf_prewarmed_cache(Path('nonexistent-local'), 'x/y', 'rev')"
+            "}))",
+        ],
+        cwd=cli_proj,
+        env=cli_env,
+        text=True,
+        encoding="utf-8",
+    ))
+    assert Path(cache_probe["user_state_root"]).is_relative_to(iso_real)
+    assert cache_probe["fastembed_cache"] is not None and Path(cache_probe["fastembed_cache"]).is_relative_to(iso_real)
+    assert cache_probe["hf_cache"] is None
+    assert str(poison) not in json.dumps(cache_probe)
+    assert list(poison.iterdir()) == []
+
+
+def test_is_link_or_junction_win32_python311_fallback_without_path_is_junction(tmp_path, monkeypatch):
+    """is_link_or_junction detects Win32 junctions via os.lstat reparse tags when Path.is_junction is absent (Python 3.11)."""
+    from types import SimpleNamespace
+    from howhard import _os_compat
+
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    sample = tmp_path / "dir"
+    sample.mkdir()
+
+    mount_stat = SimpleNamespace(st_reparse_tag=0xA0000003, st_file_attributes=0x0400)
+    symlink_stat = SimpleNamespace(st_reparse_tag=0xA000000C, st_file_attributes=0x0400)
+    plain_dir_stat = SimpleNamespace(st_reparse_tag=0, st_file_attributes=0x10)
+    cloud_stat = SimpleNamespace(st_reparse_tag=0x9000001A, st_file_attributes=0x0400)
+
+    assert _os_compat.is_link_or_junction(sample, is_win32=True, lstat=lambda p: mount_stat) is True
+    assert _os_compat.is_link_or_junction(sample, is_win32=True, lstat=lambda p: symlink_stat) is True
+    assert _os_compat.is_link_or_junction(sample, is_win32=True, lstat=lambda p: plain_dir_stat) is False
+    assert _os_compat.is_link_or_junction(sample, is_win32=True, lstat=lambda p: cloud_stat) is False
+    assert _os_compat.is_link_or_junction(sample, is_win32=False, lstat=lambda p: mount_stat) is False
+
+    if sys.platform == "win32":
+        import _winapi
+        from howhard import Engine
+        from howhard.validation import HowHardError
+
+        target = tmp_path / "real-target"
+        target.mkdir()
+        junction = tmp_path / "real-junction"
+        _winapi.CreateJunction(str(target), str(junction))
+        try:
+            assert _os_compat.is_link_or_junction(junction) is True
+            # Verify migrate-payloads refuses a real Windows junction even without Path.is_junction.
+            migrate_mod = _load_script_module("howhard_migrate_311_244", "scripts/migrate-payloads.py")
+            proj = tmp_path / "mig-proj"
+            engine = Engine(directory=proj)
+            dec_junction = engine.config.state_root / "decisions"
+            _winapi.CreateJunction(str(target), str(dec_junction))
+            try:
+                with pytest.raises(HowHardError, match="refusing legacy directory symlink"):
+                    migrate_mod.migrate_store(engine.config)
+            finally:
+                os.rmdir(dec_junction)
+        finally:
+            os.rmdir(junction)
+
+
+def test_check_skills_verifies_claude_target_inside_project_contents_and_dangling_removal(tmp_path):
+    """scripts/check-skills.py verifies installed Claude skill path/target/contents and catches dangling aliases."""
+    import shutil
+
+    mod = _load_script_module("howhard_check_skills_244", "scripts/check-skills.py")
+    project = tmp_path / "project"
+    agents_skill = project / ".agents" / "skills" / "howhard"
+    claude_dir = project / ".claude" / "skills"
+    claude_skill = claude_dir / "howhard"
+    shutil.copytree(ROOT / "skills" / "howhard", agents_skill)
+    claude_dir.mkdir(parents=True)
+
+    # 1. Valid link to .agents/skills/howhard passes.
+    used_junction = False
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(agents_skill), str(claude_skill))
+        used_junction = True
+    else:
+        claude_skill.symlink_to(agents_skill, target_is_directory=True)
+    try:
+        mod.verify_installed_skill(ROOT, project, "howhard")
+    finally:
+        if used_junction:
+            os.rmdir(claude_skill)
+        else:
+            claude_skill.unlink()
+
+    # 2. Link/junction pointing OUTSIDE the disposable project fails even with matching files!
+    outside = tmp_path / "outside-howhard"
+    shutil.copytree(ROOT / "skills" / "howhard", outside)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(claude_skill))
+    else:
+        claude_skill.symlink_to(outside, target_is_directory=True)
+    try:
+        with pytest.raises(AssertionError):
+            mod.verify_installed_skill(ROOT, project, "howhard")
+    finally:
+        if sys.platform == "win32":
+            os.rmdir(claude_skill)
+        else:
+            claude_skill.unlink()
+
+    # 3. Copy under .claude/skills/howhard with tampered file fails on Windows check too.
+    shutil.copytree(ROOT / "skills" / "howhard", claude_skill)
+    (claude_skill / "SKILL.md").write_text("tampered\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        mod.verify_installed_skill(ROOT, project, "howhard", platform="win32")
+    shutil.rmtree(claude_skill)
+
+    # 4. Dangling alias left after .agents/skills/howhard removal is caught by verify_removed_skill!
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(agents_skill), str(claude_skill))
+    else:
+        claude_skill.symlink_to(agents_skill, target_is_directory=True)
+    shutil.rmtree(agents_skill)
+    try:
+        with pytest.raises(AssertionError):
+            mod.verify_removed_skill(project, "howhard")
+    finally:
+        if sys.platform == "win32":
+            os.rmdir(claude_skill)
+        else:
+            claude_skill.unlink()
+    mod.verify_removed_skill(project, "howhard")
+
+
+def test_check_plugins_rejects_claude_md_trailing_newline_and_malformed_frontmatter(tmp_path):
+    """scripts/check-plugins.py requires exact Windows CLAUDE.md bytes and rejects malformed YAML frontmatter."""
+    import shutil
+
+    mod = _load_script_module("howhard_check_plugins_strict_244", "scripts/check-plugins.py")
+
+    # 1. Windows CLAUDE.md plain-file check requires exact b"AGENTS.md" (no trailing newline).
+    repo_nl = tmp_path / "nl"
+    repo_nl.mkdir()
+    (repo_nl / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
+    for bad_bytes in (b"AGENTS.md\n", b"AGENTS.md\r\n", b"AGENTS.md ", b"OTHER.md"):
+        (repo_nl / "CLAUDE.md").write_bytes(bad_bytes)
+        with pytest.raises(AssertionError):
+            mod.check_claude_md(repo_nl, platform="win32")
+    (repo_nl / "CLAUDE.md").write_bytes(b"AGENTS.md")
+    mod.check_claude_md(repo_nl, platform="win32")
+
+    # 2. Malformed YAML frontmatter (unclosed [, {, quotes, empty/null, non-scalar) fails loudly.
+    bad_frontmatters = [
+        "---\nname: howhard\ndescription: [\n---\nbody\n",
+        "---\nname: howhard\ndescription: {\n---\nbody\n",
+        "---\nname: howhard\ndescription: []\n---\nbody\n",
+        "---\nname: howhard\ndescription: \"unterminated\n---\nbody\n",
+        "---\nname: howhard\ndescription: 'unterminated\n---\nbody\n",
+        "---\nname: howhard\ndescription: null\n---\nbody\n",
+        "---\nname: howhard\ndescription: \"\"\n---\nbody\n",
+        "---\nname: howhard\nnot a mapping line\n---\nbody\n",
+    ]
+    for idx, content in enumerate(bad_frontmatters):
+        bad_skill = tmp_path / f"bad-{idx}.md"
+        bad_skill.write_text(content, encoding="utf-8")
+        with pytest.raises(AssertionError):
+            mod._parse_frontmatter(bad_skill)
+
+    # 3. Subprocess check: --manifests-only --root fails on malformed frontmatter in a disposable checkout.
+    bad_checkout = tmp_path / "bad-checkout"
+    bad_checkout.mkdir()
+    for rel in (
+        "src/howhard/__init__.py",
+        "plugin.json",
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        ".antigravity-plugin/plugin.json",
+        ".agents/plugins/marketplace.json",
+        "AGENTS.md",
+        "AGENTS.snippet.md",
+    ):
+        dst = bad_checkout / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel, dst)
+    shutil.copytree(ROOT / "skills", bad_checkout / "skills")
+    if sys.platform == "win32":
+        (bad_checkout / "CLAUDE.md").write_bytes(b"AGENTS.md")
+    else:
+        (bad_checkout / "CLAUDE.md").symlink_to("AGENTS.md")
+
+    # Mutate SKILL.md to malformed YAML frontmatter and verify subprocess exits non-zero.
+    (bad_checkout / "skills/howhard/SKILL.md").write_text("---\nname: howhard\ndescription: [\n---\nbody\n", encoding="utf-8")
+    bad_res = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/check-plugins.py"), "--manifests-only", "--root", str(bad_checkout)],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=30,
+    )
+    assert bad_res.returncode != 0, bad_res.stdout + bad_res.stderr
+

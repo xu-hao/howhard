@@ -318,13 +318,7 @@ def test_release_check_accepts_valid_fixture_archives(tmp_path):
         pytest.param("sdist", "howhard-99.88.77/docs/tracked.md", 0o600, "file", None, "0644", id="private-sdist-file"),
         pytest.param("sdist", "howhard-99.88.77/docs", 0o744, "directory", None, "0755", id="private-sdist-directory"),
         pytest.param("wheel", "howhard/worker.py", 0o2644, "file", None, "0644", id="setgid"),
-        pytest.param(
-            "sdist", "howhard-99.88.77/scripts/check", 0o644, "file", None, "0755", id="missing-execute",
-            marks=pytest.mark.skipif(
-                sys.platform == "win32",
-                reason="Windows NTFS lacks POSIX execute bits (POSIX rejection verified via platform='linux' injection)",
-            ),
-        ),
+        pytest.param("sdist", "howhard-99.88.77/scripts/check", 0o644, "file", None, "0755", id="missing-execute"),
         pytest.param("wheel", "howhard/worker.py", 0o755, "file", None, "0644", id="unexpected-execute"),
         pytest.param("wheel", "howhard/editor-backup.py", 0o644, "file", None, "a Git-tracked path", id="untracked-wheel"),
         pytest.param("sdist", "howhard-99.88.77/scripts/backup.pyc", 0o644, "file", None, "a Git-tracked path", id="untracked-sdist"),
@@ -383,8 +377,11 @@ def test_release_check_rejects_invalid_archive_members(
                 info.linkname = link_target
             archive.addfile(info)
 
+    cmd = [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"]
+    if sys.platform == "win32" and member == "howhard-99.88.77/scripts/check" and mode == 0o644:
+        cmd.extend(["--platform", "linux"])
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
+        cmd,
         cwd=tmp_path, env=isolated_environment(tmp_path), text=True, encoding="utf-8", errors="replace",
         capture_output=True, timeout=10,
     )
@@ -433,8 +430,11 @@ def test_release_check_rejects_archives_without_the_license(tmp_path, defect, ex
         tracked[defect] = (0o644, json.dumps({"name": "howhard", "version": version}))
     _write_wheel(wheel, wheel_files)
     _write_valid_sdist(sdist, version, tracked)
+    cmd = [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"]
+    if sys.platform == "win32" and member == "howhard-99.88.77/scripts/check" and mode == 0o644:
+        cmd.extend(["--platform", "linux"])
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
+        cmd,
         cwd=tmp_path, env=isolated_environment(tmp_path), text=True, encoding="utf-8", errors="replace",
         capture_output=True, timeout=10,
     )

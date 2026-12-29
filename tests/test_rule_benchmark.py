@@ -165,7 +165,7 @@ def test_failed_benchmark_assertion_retains_the_observation(tmp_path, monkeypatc
     case = Case("wrong-top", "diagnostic", "task", ("a",), "grading only")
     with pytest.raises(AssertionError):
         bench.bench_rule_ranking(case, "whole-rule")
-    row = json.loads((tmp_path / "observations.jsonl").read_text())
+    row = json.loads((tmp_path / "observations.jsonl").read_text(encoding="utf-8"))
     assert row["status"] == "fail" and row["ranking"] == ["b", "a"]
     assert row["metrics"]["candidate_recall"] == 1 and not row["metrics"]["top1_correct"]
     assert row["cost_usd"] is None
@@ -181,7 +181,7 @@ def test_benchmark_infrastructure_errors_are_retained_as_errors(tmp_path, monkey
     monkeypatch.setattr(bench, "retriever", Broken())
     with pytest.raises(RuntimeError):
         bench.bench_rule_ranking(Case("broken", "diagnostic", "task", ("a",), "grading only"), "whole-rule")
-    row = json.loads((tmp_path / "observations.jsonl").read_text())
+    row = json.loads((tmp_path / "observations.jsonl").read_text(encoding="utf-8"))
     assert row["status"] == "error" and row["error_type"] == type(error).__name__
     assert "metrics" not in row
 
@@ -213,6 +213,6 @@ def test_benchmark_teardown_removes_only_its_owned_cache(tmp_path, monkeypatch, 
     finally:
         bench.teardown()
     assert not caches[0].exists()
-    assert json.loads((tmp_path / "results/manifest.json").read_text())["status"] == ("setup-error" if setup_fails else "ready")
+    assert json.loads((tmp_path / "results/manifest.json").read_text(encoding="utf-8"))["status"] == ("setup-error" if setup_fails else "ready")
     with pytest.raises(FileExistsError):
         bench.setup()
