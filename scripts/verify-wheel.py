@@ -169,16 +169,17 @@ def wheel_entries(
     archive: zipfile.ZipFile,
 ) -> Iterator[tuple[str, ArchiveEntry, Callable[[], bytes] | None]]:
     for member in archive.infolist():
+        name = getattr(member, "orig_filename", member.filename)
         unix_mode = member.external_attr >> 16
         mode = stat.S_IMODE(unix_mode)
         if stat.S_ISLNK(unix_mode):
-            yield member.filename, ArchiveEntry(mode, "symlink", archive.read(member).decode("utf-8")), None
+            yield name, ArchiveEntry(mode, "symlink", archive.read(member).decode("utf-8")), None
         elif member.is_dir() or stat.S_ISDIR(unix_mode):
-            yield member.filename, ArchiveEntry(mode, "directory"), None
+            yield name, ArchiveEntry(mode, "directory"), None
         elif stat.S_IFMT(unix_mode) in (0, stat.S_IFREG):
-            yield member.filename, ArchiveEntry(mode, "file"), (lambda m=member: archive.read(m))
+            yield name, ArchiveEntry(mode, "file"), (lambda m=member: archive.read(m))
         else:
-            yield member.filename, ArchiveEntry(mode, "unsupported type"), None
+            yield name, ArchiveEntry(mode, "unsupported type"), None
 
 
 def raw_tar_member_name(archive: tarfile.TarFile, member: tarfile.TarInfo) -> str:
@@ -283,7 +284,7 @@ def archive_member_matches(
 
 
 def is_normalized_relative_posix_path(name: str, *, is_directory: bool) -> bool:
-    if not name or "\\" in name or name.startswith("/"):
+    if not name or "\0" in name or "\\" in name or name.startswith("/"):
         return False
     if is_directory and name.endswith("/"):
         name = name[:-1]

@@ -8,7 +8,9 @@
   virtual environment executables portably (`Scripts\python.exe` / `Scripts\howhard.exe`
   on `win32`; `bin/python` / `bin/howhard` on POSIX), isolates Windows and POSIX user/temp
   environments (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, preserving
-  `SYSTEMROOT`/`WINDIR`/`COMSPEC`/`PATHEXT`), handles Windows NTFS mode and `CLAUDE.md`
+  `SYSTEMROOT`/`WINDIR`/`COMSPEC`/`PATHEXT`), inspects raw `ZipInfo.orig_filename` (and
+  rejects null bytes) so backslash-smuggled wheel entries are refused on Windows too,
+  handles Windows NTFS mode and `CLAUDE.md`
   plain-file checkout behavior honestly while keeping POSIX archive enforcement strict, and
   exercises the complete installed synthetic CLI workflow (import, `paths`, `context`,
   `retrieve`, `decide`, `observe`, `evidence`, `usage collect`/`attach`, warm routing,

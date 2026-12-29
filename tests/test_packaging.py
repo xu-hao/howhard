@@ -284,12 +284,14 @@ def _write_wheel(wheel, wheel_files, *, extra=None):
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, (file_mode, content) in wheel_files.items():
             info = zipfile.ZipInfo(name)
+            info.filename = name
             info.create_system = 3  # Unix
             info.external_attr = (stat.S_IFREG | file_mode) << 16
             archive.writestr(info, content)
         if extra is not None:
             name, file_mode, member_kind, link_target = extra
             info = zipfile.ZipInfo(name)
+            info.filename = name
             info.create_system = 3  # Unix
             type_bits = {
                 "file": stat.S_IFREG,

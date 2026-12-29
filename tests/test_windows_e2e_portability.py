@@ -140,6 +140,38 @@ def test_verify_wheel_archive_checks_honest_win32_without_weakening_posix():
     assert not mod.archive_member_matches(Entry(0o644, "unsupported type"), tracked_reg, platform="win32")
 
 
+def test_verify_wheel_uses_raw_zip_orig_filename_to_catch_windows_backslashes(tmp_path):
+    """CPython's ZipInfo.__init__ normalizes '\\' to '/' on Windows; wheel_entries must inspect orig_filename."""
+    import stat
+    import zipfile
+
+    mod = _load_script_module("howhard_verify_wheel_zip_orig_244", "scripts/verify-wheel.py")
+    # Simulate what CPython on Windows produces when reading a ZIP with a literal backslash entry:
+    # orig_filename retains "howhard\\evil.py" while filename was rewritten to "howhard/evil.py".
+    info = zipfile.ZipInfo("howhard/evil.py")
+    info.orig_filename = "howhard\\evil.py"
+    info.external_attr = (stat.S_IFREG | 0o644) << 16
+
+    class FakeArchive:
+        def infolist(self):
+            return [info]
+
+        def read(self, member):
+            return b""
+
+    names = [name for name, _, _ in mod.wheel_entries(FakeArchive())]
+    assert names == ["howhard\\evil.py"]
+    with pytest.raises(AssertionError, match=r"howhard\\evil\.py.*normalized relative POSIX path"):
+        mod.assert_archive_members(
+            tmp_path / "fixture.whl",
+            mod.wheel_entries(FakeArchive()),
+            lambda name, _: mod.REGULAR if name == "howhard/evil.py" else None,
+            platform="win32",
+        )
+    # Null-byte smuggling in orig_filename is also rejected.
+    assert not mod.is_normalized_relative_posix_path("howhard/evil.py\x00.txt", is_directory=False)
+
+
 def test_check_plugins_static_manifests_and_claude_md_posix_vs_win32(tmp_path):
     mod = _load_script_module("howhard_check_plugins_244", "scripts/check-plugins.py")
 
