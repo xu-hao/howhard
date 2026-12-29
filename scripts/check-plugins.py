@@ -67,9 +67,34 @@ def check_claude_md(root: Path = ROOT, *, platform: str | None = None) -> None:
     raise AssertionError("CLAUDE.md must be a symlink to AGENTS.md on POSIX")
 
 
-_YAML_NULL_LITERALS = frozenset({"null", "Null", "NULL", "~"})
+try:
+    import yaml as _YAML_MODULE
+except ImportError:  # pragma: no cover - stdlib-only fallback
+    _YAML_MODULE = None
+
+_YAML_NULL_OR_BOOL_LITERALS = frozenset({
+    "null",
+    "~",
+    "true",
+    "false",
+    "yes",
+    "no",
+    "on",
+    "off",
+})
 _YAML_FLOW_OR_INDICATOR_STARTS = frozenset({"[", "]", "{", "}", "&", "*", "!", "%", "@", "`", ",", "?"})
 _YAML_BLOCK_HEADERS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+
+
+def _leading_whitespace(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _validate_yaml_key(key: object, path: Path) -> str:
+    assert isinstance(key, str) and key and all(ch.isalnum() or ch in ("_", "-") for ch in key), (
+        f"{path}: invalid YAML frontmatter key {key!r}"
+    )
+    return key
 
 
 def _validate_yaml_scalar(key: str, raw: str, path: Path) -> str:
@@ -92,11 +117,109 @@ def _validate_yaml_scalar(key: str, raw: str, path: Path) -> str:
         decoded = inner.replace("''", "'").strip()
         assert decoded, f"{path}: empty quoted string for {key!r}"
         return decoded
-    assert value not in _YAML_NULL_LITERALS, f"{path}: null YAML value for {key!r}"
+    assert value.lower() not in _YAML_NULL_OR_BOOL_LITERALS, f"{path}: non-string YAML literal for {key!r}: {value!r}"
     assert value[0] not in _YAML_FLOW_OR_INDICATOR_STARTS, (
         f"{path}: malformed or non-scalar YAML value for {key!r}: {value!r}"
     )
+    assert ": " not in value and ":\t" not in value and not value.endswith(":"), (
+        f"{path}: unquoted YAML mapping separator in plain scalar for {key!r}: {value!r}"
+    )
+    assert " #" not in value and "\t#" not in value, (
+        f"{path}: unquoted YAML comment marker in plain scalar for {key!r}: {value!r}"
+    )
     return value
+
+
+def _parse_frontmatter_with_pyyaml(frontmatter_text: str, path: Path) -> dict[str, str]:
+    yaml_mod = _YAML_MODULE
+    assert yaml_mod is not None
+
+    class _StrictFrontmatterLoader(yaml_mod.SafeLoader):
+        pass
+
+    def _construct_unique_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise AssertionError(f"{path}: duplicate YAML frontmatter key {key!r}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _StrictFrontmatterLoader.add_constructor(
+        yaml_mod.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_unique_mapping,
+    )
+    try:
+        parsed = yaml_mod.load(frontmatter_text, Loader=_StrictFrontmatterLoader)
+    except yaml_mod.YAMLError as exc:
+        raise AssertionError(f"{path}: invalid YAML frontmatter: {exc}") from exc
+    assert isinstance(parsed, dict) and parsed, f"{path}: YAML frontmatter must be a non-empty mapping"
+    fields: dict[str, str] = {}
+    for raw_key, raw_value in parsed.items():
+        key = _validate_yaml_key(raw_key, path)
+        assert isinstance(raw_value, str) and raw_value.strip(), (
+            f"{path}: frontmatter field {key!r} must be a non-empty string, got {raw_value!r}"
+        )
+        fields[key] = raw_value.strip()
+    return fields
+
+
+def _parse_frontmatter_stdlib(frontmatter_lines: list[str], path: Path) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    index = 0
+    total = len(frontmatter_lines)
+    while index < total:
+        line = frontmatter_lines[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        indent = _leading_whitespace(line)
+        assert "\t" not in indent, f"{path}: tab indentation is invalid in YAML frontmatter"
+        assert not indent, f"{path}: unexpected indented line in YAML frontmatter: {line!r}"
+        assert ":" in line, f"{path}: malformed YAML frontmatter mapping line: {line!r}"
+        key, rest = line.split(":", 1)
+        key = _validate_yaml_key(key.strip(), path)
+        assert key not in fields, f"{path}: duplicate YAML frontmatter key {key!r}"
+        val = rest.strip()
+        if val in _YAML_BLOCK_HEADERS:
+            block_lines: list[str] = []
+            index += 1
+            while index < total:
+                cont = frontmatter_lines[index]
+                if not cont.strip():
+                    block_lines.append("")
+                    index += 1
+                    continue
+                cont_indent = _leading_whitespace(cont)
+                assert "\t" not in cont_indent, f"{path}: tab indentation in YAML block scalar for {key!r}"
+                if not cont_indent:
+                    break
+                block_lines.append(cont.strip())
+                index += 1
+            joined = " ".join(part for part in block_lines if part).strip()
+            assert joined, f"{path}: empty YAML block scalar for {key!r}"
+            fields[key] = joined
+            continue
+        # Collect optional indented continuation lines for plain/quoted wrapped scalars.
+        parts = [val] if val else []
+        index += 1
+        while index < total:
+            cont = frontmatter_lines[index]
+            if not cont.strip():
+                index += 1
+                continue
+            cont_indent = _leading_whitespace(cont)
+            assert "\t" not in cont_indent, (
+                f"{path}: tab indentation in YAML frontmatter continuation for {key!r}"
+            )
+            if not cont_indent:
+                break
+            parts.append(cont.strip())
+            index += 1
+        fields[key] = _validate_yaml_scalar(key, " ".join(parts), path)
+    assert fields, f"{path}: YAML frontmatter must be a non-empty mapping"
+    return fields
 
 
 def _parse_frontmatter(path: Path) -> dict[str, str]:
@@ -109,57 +232,10 @@ def _parse_frontmatter(path: Path) -> dict[str, str]:
             closing = idx
             break
     assert closing is not None, f"{path} has unterminated YAML frontmatter"
-    fields: dict[str, str] = {}
-    index = 1
-    while index < closing:
-        line = lines[index]
-        if not line.strip() or line.lstrip().startswith("#"):
-            index += 1
-            continue
-        assert not line.startswith("\t"), f"{path}: tab indentation is invalid in YAML frontmatter"
-        assert not line[0].isspace(), f"{path}: unexpected indented line in YAML frontmatter: {line!r}"
-        assert ":" in line, f"{path}: malformed YAML frontmatter mapping line: {line!r}"
-        key, rest = line.split(":", 1)
-        key = key.strip()
-        assert key and all(ch.isalnum() or ch in ("_", "-") for ch in key), (
-            f"{path}: invalid YAML frontmatter key {key!r}"
-        )
-        assert key not in fields, f"{path}: duplicate YAML frontmatter key {key!r}"
-        val = rest.strip()
-        if val in _YAML_BLOCK_HEADERS:
-            block_lines: list[str] = []
-            index += 1
-            while index < closing:
-                cont = lines[index]
-                if not cont.strip():
-                    block_lines.append("")
-                    index += 1
-                    continue
-                assert not cont.startswith("\t"), f"{path}: tab indentation in YAML block scalar for {key!r}"
-                if not cont[0].isspace():
-                    break
-                block_lines.append(cont.strip())
-                index += 1
-            joined = " ".join(part for part in block_lines if part).strip()
-            assert joined, f"{path}: empty YAML block scalar for {key!r}"
-            fields[key] = joined
-            continue
-        # Collect optional indented continuation lines for plain/quoted wrapped scalars.
-        parts = [val] if val else []
-        index += 1
-        while index < closing:
-            cont = lines[index]
-            if not cont.strip():
-                index += 1
-                continue
-            if cont.startswith("\t"):
-                raise AssertionError(f"{path}: tab indentation in YAML frontmatter continuation for {key!r}")
-            if not cont[0].isspace():
-                break
-            parts.append(cont.strip())
-            index += 1
-        fields[key] = _validate_yaml_scalar(key, " ".join(parts), path)
-    return fields
+    body_lines = lines[1:closing]
+    if _YAML_MODULE is not None:
+        return _parse_frontmatter_with_pyyaml("\n".join(body_lines), path)
+    return _parse_frontmatter_stdlib(body_lines, path)
 
 
 def check_manifests_and_skills(root: Path = ROOT, *, platform: str | None = None) -> str:

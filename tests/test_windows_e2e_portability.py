@@ -653,7 +653,39 @@ def test_check_skills_verifies_claude_target_inside_project_contents_and_danglin
         mod.verify_installed_skill(ROOT, project, "howhard", platform="win32")
     shutil.rmtree(claude_skill)
 
-    # 4. Dangling alias left after .agents/skills/howhard removal is caught by verify_removed_skill!
+    # 4. Parent-directory escape: .claude/skills itself links/junctions outside project.
+    outside_skills = tmp_path / "outside-skills"
+    shutil.copytree(ROOT / "skills" / "howhard", outside_skills / "howhard")
+    shutil.rmtree(claude_dir)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(outside_skills), str(claude_dir))
+    else:
+        claude_dir.symlink_to(outside_skills, target_is_directory=True)
+    try:
+        with pytest.raises(AssertionError):
+            mod.verify_installed_skill(ROOT, project, "howhard", platform="win32")
+    finally:
+        if sys.platform == "win32":
+            os.rmdir(claude_dir)
+        else:
+            claude_dir.unlink()
+    claude_dir.mkdir(parents=True)
+
+    # 5. Extra unexpected file in either installed copy fails exact file-set verification.
+    shutil.copytree(ROOT / "skills" / "howhard", claude_skill)
+    (claude_skill / "unexpected.txt").write_text("extra\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        mod.verify_installed_skill(ROOT, project, "howhard", platform="win32")
+    (claude_skill / "unexpected.txt").unlink()
+    mod.verify_installed_skill(ROOT, project, "howhard", platform="win32")
+    (agents_skill / "unexpected.txt").write_text("extra\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        mod.verify_installed_skill(ROOT, project, "howhard", platform="win32")
+    (agents_skill / "unexpected.txt").unlink()
+    shutil.rmtree(claude_skill)
+
+    # 6. Dangling alias left after .agents/skills/howhard removal is caught by verify_removed_skill!
     if sys.platform == "win32":
         import _winapi
         _winapi.CreateJunction(str(agents_skill), str(claude_skill))
@@ -671,7 +703,7 @@ def test_check_skills_verifies_claude_target_inside_project_contents_and_danglin
     mod.verify_removed_skill(project, "howhard")
 
 
-def test_check_plugins_rejects_claude_md_trailing_newline_and_malformed_frontmatter(tmp_path):
+def test_check_plugins_rejects_claude_md_trailing_newline_and_malformed_frontmatter(tmp_path, monkeypatch):
     """scripts/check-plugins.py requires exact Windows CLAUDE.md bytes and rejects malformed YAML frontmatter."""
     import shutil
 
@@ -688,7 +720,9 @@ def test_check_plugins_rejects_claude_md_trailing_newline_and_malformed_frontmat
     (repo_nl / "CLAUDE.md").write_bytes(b"AGENTS.md")
     mod.check_claude_md(repo_nl, platform="win32")
 
-    # 2. Malformed YAML frontmatter (unclosed [, {, quotes, empty/null, non-scalar) fails loudly.
+    # 2. Malformed YAML frontmatter (unclosed [, {, quotes, empty/null, non-scalar,
+    # embedded mapping separators, mixed space+tab indentation, duplicate keys) fails loudly
+    # both with PyYAML (when available) and on the stdlib-only fallback path.
     bad_frontmatters = [
         "---\nname: howhard\ndescription: [\n---\nbody\n",
         "---\nname: howhard\ndescription: {\n---\nbody\n",
@@ -698,12 +732,28 @@ def test_check_plugins_rejects_claude_md_trailing_newline_and_malformed_frontmat
         "---\nname: howhard\ndescription: null\n---\nbody\n",
         "---\nname: howhard\ndescription: \"\"\n---\nbody\n",
         "---\nname: howhard\nnot a mapping line\n---\nbody\n",
+        "---\nname: howhard\ndescription: valid: invalid\n---\nbody\n",
+        "---\nname: howhard\ndescription: valid:\n---\nbody\n",
+        "---\nname: howhard\ndescription: valid\n \tcontinuation\n---\nbody\n",
+        "---\nname: howhard\ndescription: |\n  line1\n \tline2\n---\nbody\n",
+        "---\nname: howhard\ndescription: ok\nname: duplicate\n---\nbody\n",
+        "---\nname: howhard\ndescription: true\n---\nbody\n",
     ]
-    for idx, content in enumerate(bad_frontmatters):
-        bad_skill = tmp_path / f"bad-{idx}.md"
-        bad_skill.write_text(content, encoding="utf-8")
-        with pytest.raises(AssertionError):
-            mod._parse_frontmatter(bad_skill)
+    valid_quoted = tmp_path / "valid-quoted.md"
+    valid_quoted.write_text("---\nname: howhard\ndescription: \"valid: quoted\"\n---\nbody\n", encoding="utf-8")
+
+    for use_stdlib_only in (False, True):
+        with monkeypatch.context() as m:
+            if use_stdlib_only and hasattr(mod, "_YAML_MODULE"):
+                m.setattr(mod, "_YAML_MODULE", None)
+            for idx, content in enumerate(bad_frontmatters):
+                bad_skill = tmp_path / f"bad-{use_stdlib_only}-{idx}.md"
+                bad_skill.write_text(content, encoding="utf-8")
+                with pytest.raises(AssertionError):
+                    mod._parse_frontmatter(bad_skill)
+            assert mod._parse_frontmatter(valid_quoted)["description"] == "valid: quoted"
+            assert mod._parse_frontmatter(ROOT / "skills/howhard/SKILL.md")["name"] == "howhard"
+            assert mod._parse_frontmatter(ROOT / "skills/attribute-failure/SKILL.md")["name"] == "attribute-failure"
 
     # 3. Subprocess check: --manifests-only --root fails on malformed frontmatter in a disposable checkout.
     bad_checkout = tmp_path / "bad-checkout"

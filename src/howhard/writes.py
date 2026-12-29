@@ -159,32 +159,36 @@ def _retry_win32_ticket_io(action, locker, *, wait=None):
 
 @contextmanager
 def _cleanup_queue_lock(path, locker, *, timeout=1.0, max_attempts=80):
-    """Serialize Windows ticket teardown against waiting peers without ever hanging."""
+    """Serialize Windows ticket teardown against waiting peers without hanging or skipping teardown."""
     handle = None
     locked = False
+    interrupted = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle = path.open("a+b")
-        deadline = time.monotonic() + timeout
-        for attempt in range(max_attempts):
-            try:
-                locker.lock(handle, exclusive=True, blocking=False)
-                locked = True
-                break
-            except BlockingIOError:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or attempt + 1 >= max_attempts:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle = path.open("a+b")
+            deadline = time.monotonic() + timeout
+            for attempt in range(max_attempts):
+                try:
+                    locker.lock(handle, exclusive=True, blocking=False)
+                    locked = True
                     break
-                time.sleep(min(0.001 * (1 << min(attempt, 4)), 0.025, remaining))
-    except OSError:
-        if handle is not None:
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or attempt + 1 >= max_attempts:
+                        break
+                    time.sleep(min(0.001 * (1 << min(attempt, 4)), 0.025, remaining))
+        except OSError:
+            pass
+        except BaseException as exc:
+            interrupted = exc
+        if not locked and handle is not None:
             try:
                 handle.close()
             except OSError:
                 pass
             handle = None
-    try:
-        yield locked
+        yield locked, interrupted
     finally:
         if locked and handle is not None:
             try:
@@ -306,11 +310,12 @@ def admit(root, policy=None, *, operation="write"):
         raise
     finally:
         cleanup_error = None
+        cleanup_interrupt = None
         if token is not None:
             _held.reset(token)
         if locker.close_before_unlink():
             if handle is not None or ticket is not None:
-                with _cleanup_queue_lock(root / "write-queue.lock", locker):
+                with _cleanup_queue_lock(root / "write-queue.lock", locker) as (_, cleanup_interrupt):
                     if ticket_locked and handle is not None:
                         try:
                             locker.unlock(handle)
@@ -337,5 +342,8 @@ def admit(root, policy=None, *, operation="write"):
                     handle.close()
                 except OSError as exc:
                     cleanup_error = cleanup_error or exc
-        if not failed and cleanup_error is not None:
-            raise WriteDependencyError(root, operation, str(cleanup_error), wait.ticket) from cleanup_error
+        if not failed:
+            if cleanup_interrupt is not None:
+                raise cleanup_interrupt
+            if cleanup_error is not None:
+                raise WriteDependencyError(root, operation, str(cleanup_error), wait.ticket) from cleanup_error

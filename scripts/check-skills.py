@@ -23,7 +23,7 @@ SKILLS = ["howhard", "attribute-failure"]
 
 
 def verify_installed_skill(source: Path, project: Path, skill: str, *, platform: str | None = None) -> None:
-    """Verify both .agents and .claude installed skill contents and link targets stay inside project."""
+    """Verify both .agents and .claude installed skill contents and resolved paths stay inside project."""
     target = sys.platform if platform is None else platform
     installed = project / ".agents/skills" / skill
     claude_skill = project / ".claude/skills" / skill
@@ -32,13 +32,15 @@ def verify_installed_skill(source: Path, project: Path, skill: str, *, platform:
     assert expected_root.is_relative_to(project_root), f"{installed} escaped {project_root}"
 
     if target == "win32":
+        assert claude_skill.is_dir(), f"{claude_skill} is neither a link/junction nor a directory"
+        resolved_claude = claude_skill.resolve()
+        assert resolved_claude.is_relative_to(project_root), (
+            f"{claude_skill} resolved to {resolved_claude}, escaping {project_root}"
+        )
         if is_link_or_junction(claude_skill):
-            resolved_claude = claude_skill.resolve()
             assert resolved_claude == expected_root, (
                 f"{claude_skill} resolved to {resolved_claude}, expected {expected_root}"
             )
-        else:
-            assert claude_skill.is_dir(), f"{claude_skill} is neither a link/junction nor a directory"
     else:
         assert claude_skill.is_symlink(), f"{claude_skill} must be a symlink on POSIX"
         resolved_claude = claude_skill.resolve()
@@ -46,12 +48,25 @@ def verify_installed_skill(source: Path, project: Path, skill: str, *, platform:
             f"{claude_skill} resolved to {resolved_claude}, expected {expected_root}"
         )
 
-    for original in (source / "skills" / skill).rglob("*"):
-        if original.is_file():
-            relative = original.relative_to(source / "skills" / skill)
-            expected_bytes = original.read_bytes()
-            assert (installed / relative).read_bytes() == expected_bytes, f"Mismatch at {installed / relative}"
-            assert (claude_skill / relative).read_bytes() == expected_bytes, f"Mismatch at {claude_skill / relative}"
+    source_skill = source / "skills" / skill
+    expected_files = sorted(
+        original.relative_to(source_skill) for original in source_skill.rglob("*") if original.is_file()
+    )
+    for location in (installed, claude_skill):
+        actual_files = sorted(
+            entry.relative_to(location)
+            for entry in location.rglob("*")
+            if entry.is_file() or entry.is_symlink() or is_link_or_junction(entry)
+        )
+        assert actual_files == expected_files, (
+            f"File set mismatch at {location}: expected {expected_files}, got {actual_files}"
+        )
+        for relative in expected_files:
+            candidate = location / relative
+            assert candidate.resolve().is_relative_to(project_root), f"{candidate} escaped {project_root}"
+            assert candidate.read_bytes() == (source_skill / relative).read_bytes(), (
+                f"Mismatch at {candidate}"
+            )
 
 
 def verify_removed_skill(project: Path, skill: str) -> None:

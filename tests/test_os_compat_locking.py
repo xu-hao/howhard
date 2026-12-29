@@ -1107,6 +1107,95 @@ def test_win32_cleanup_serializes_ticket_teardown_under_queue_lock(tmp_path, mon
     assert list((store / "write-queue").glob("*.json")) == []
 
 
+def test_win32_cleanup_teardown_survives_interrupt_during_contended_guard(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    real_open = Path.open
+    real_unlink = Path.unlink
+
+    for active_exc in (False, True):
+        store = tmp_path / f"store-interrupt-{active_exc}"
+        events = []
+        guard_handles = []
+
+        class ContendedWinLocker:
+            def __init__(self):
+                self.in_cleanup = False
+
+            def lock(self, handle, *, exclusive=True, blocking=False):
+                if Path(handle.name).name == "write-queue.lock" and self.in_cleanup:
+                    raise BlockingIOError(errno.EAGAIN, "guard contended")
+                return None
+
+            def unlock(self, handle):
+                if Path(handle.name).parent.name == "write-queue":
+                    events.append(("unlock", "ticket"))
+                return None
+
+            def close_before_unlink(self):
+                return True
+
+        class TrackingHandle:
+            def __init__(self, inner, role):
+                self._inner = inner
+                self._role = role
+
+            def close(self):
+                if not self._inner.closed:
+                    events.append(("close", self._role))
+                return self._inner.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def patched_open(self, mode="r", *args, **kwargs):
+            inner = real_open(self, mode, *args, **kwargs)
+            role = "ticket" if self.parent.name == "write-queue" else "guard"
+            wrapped = TrackingHandle(inner, role)
+            if role == "guard":
+                guard_handles.append(inner)
+            return wrapped
+
+        def patched_unlink(self, missing_ok=False):
+            if self.parent.name == "write-queue":
+                events.append(("unlink", "ticket"))
+            return real_unlink(self, missing_ok=missing_ok)
+
+        def interrupt_sleep(_seconds):
+            raise KeyboardInterrupt("ctrl-c during contended guard wait")
+
+        locker = ContendedWinLocker()
+        with monkeypatch.context() as m:
+            m.setattr(_os_compat, "_default_locker", locker)
+            m.setattr(Path, "open", patched_open)
+            m.setattr(Path, "unlink", patched_unlink)
+            m.setattr(time, "sleep", interrupt_sleep)
+            if active_exc:
+                with pytest.raises(RuntimeError, match="primary body boom"):
+                    with writes.admit(store, operation="interrupt-with-active-error"):
+                        events.clear()
+                        locker.in_cleanup = True
+                        raise RuntimeError("primary body boom")
+            else:
+                with pytest.raises(KeyboardInterrupt, match="ctrl-c during contended guard wait"):
+                    with writes.admit(store, operation="interrupt-clean-exit"):
+                        events.clear()
+                        locker.in_cleanup = True
+
+        assert ("unlock", "ticket") in events
+        assert ("close", "ticket") in events
+        assert ("unlink", "ticket") in events
+        assert events.index(("unlock", "ticket")) < events.index(("close", "ticket")) < events.index(("unlink", "ticket"))
+        assert all(h.closed for h in guard_handles), "write-queue.lock handle leaked on interrupt"
+        assert list((store / "write-queue").glob("*.json")) == []
+
+
 def test_win32_probe_and_status_tolerate_transient_delete_pending_and_reject_acl(tmp_path, monkeypatch):
     from howhard import _os_compat
 

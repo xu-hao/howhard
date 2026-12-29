@@ -72,7 +72,7 @@ would cause new opens during that window to fail with `ERROR_ACCESS_DENIED` (5).
 Instead, `_Win32Locker.close_before_unlink()` returns `True`, so `admit()` serializes
 its ticket teardown (`unlock` -> `close` -> `unlink_if_unlocked(ticket)`) under a bounded
 `write-queue.lock` guard (`_cleanup_queue_lock`, up to `1.0 s`, falling back to unguarded
-release if the guard stays contended so teardown never deadlocks or leaks a ticket lock).
+release if the guard stays contended or is interrupted so teardown never deadlocks or leaks a ticket lock).
 Holding `write-queue.lock` across `unlock`, `close`, and `unlink` prevents waiting
 `admit()` peers from probing or reaping a departing writer's unlocked ticket concurrently
 and colliding on Windows NTFS `STATUS_DELETE_PENDING` (`ERROR_ACCESS_DENIED`, `5`).
