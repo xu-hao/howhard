@@ -9,10 +9,12 @@ investigates escaped defects and connects supported findings to original executi
 Thin native plugin manifests discover both folders under `skills/`. howhard implements
 no skill copier or plugin installer.
 
-The complete [Quickstart](quickstart.md) covers backend installation, native skill
-installation, invocation and real feedback. Keep the Python environment active when
-starting the agent so it can find the `howhard` executable. No Node/npm installation
-is required for the native path.
+The complete [Quickstart](quickstart.md) covers backend installation (Linux/macOS and
+native Windows PowerShell), native skill installation, invocation and real feedback.
+Keep the Python environment active when starting the agent (`. .venv-howhard/bin/activate`
+on POSIX or `.\.venv-howhard\Scripts\Activate.ps1` on Windows) so it can find the
+`howhard` executable (`howhard.exe` on Windows). No Node/npm installation is required
+for the native path.
 
 ## First-party plugin installation
 
@@ -240,15 +242,28 @@ host to avoid duplicate skill names and conflicting ownership.
 
 ## Contributor validation
 
-Native validation is an explicit read-only contributor check:
+Portable static validation checks plugin manifests, marketplaces, shared skills,
+`AGENTS.snippet.md`, `CLAUDE.md` (requiring a symlink on POSIX and accepting Git's
+`AGENTS.md` plain-file checkout on Windows when `core.symlinks=false`), and disposable
+Antigravity payload assembly without needing host-installed agent CLIs:
+
+```sh
+python scripts/check-plugins.py --manifests-only
+```
+
+This portable check runs in native Windows CI (`.github/workflows/test.yml`).
+
+Full host-specific native validation is an explicit read-only contributor check on hosts
+where the `claude` and `agy` CLIs are installed (not on hosted CI runners):
 
 ```sh
 agc run --label "native plugin validation" --resource cpu=1 -- .venv/bin/python scripts/check-plugins.py
 ```
 
-It runs Claude's strict marketplace check and Antigravity's checkout validation, then
-strictly validates an exact disposable Antigravity payload with its manifest, shared
-skills and `AGENTS.snippet.md`.
+Without `--manifests-only`, `scripts/check-plugins.py` resolves `claude` and `agy` via
+`shutil.which` (failing loudly if either client is absent), runs Claude's strict
+marketplace check and Antigravity's checkout validation, and strictly validates an exact
+disposable Antigravity payload with its manifest, shared skills and `AGENTS.snippet.md`.
 The multiprovider checkout intentionally has contributor `AGENTS.md` outside plugin
 rules and a portable root manifest superseded by Antigravity's own manifest; that client
 reports these as warnings. Claude's validator also prints separate public-directory

@@ -101,7 +101,7 @@ def test_dataset_is_self_contained_and_covers_conditional_failures():
 
 @pytest.mark.parametrize("change", ["unknown-rule", "duplicate-case", "missing-rationale", "empty-labels"])
 def test_invalid_gold_data_is_refused(tmp_path, change):
-    data = json.loads((ROOT / "benchmarks/rule_cases.json").read_text())
+    data = json.loads((ROOT / "benchmarks/rule_cases.json").read_text(encoding="utf-8"))
     if change == "unknown-rule":
         data["cases"][0]["applicable"] = ["not-a-rule"]
     elif change == "duplicate-case":
@@ -111,7 +111,7 @@ def test_invalid_gold_data_is_refused(tmp_path, change):
     else:
         data["cases"][0]["applicable"] = []
     path = tmp_path / "bad.json"
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="benchmark"):
         load_dataset(path)
 
@@ -130,10 +130,10 @@ def test_explicit_benchmark_collection_is_unarmed_without_model_imports(tmp_path
     result = subprocess.run([sys.executable, "-c", 'import sys,pytest; sys.modules["fastembed"]=None; raise SystemExit(pytest.main(sys.argv[1:]))',
                              "-p", "pytest_probability.plugin", "benchmarks/bench_rule_retrieval.py", "--prob-runs=2",
                              "--prob-json=" + str(report), "-q"], cwd=ROOT, env=_pytest_env(),
-                            capture_output=True, text=True, timeout=40)
+                            capture_output=True, text=True, encoding="utf-8", timeout=40)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "320 skipped" in result.stdout
-    content = json.loads(report.read_text())
+    content = json.loads(report.read_text(encoding="utf-8"))
     assert content["records"] == []
 
 
@@ -152,9 +152,9 @@ def bench_grade(result):
     report = tmp_path / "report.json"
     result = subprocess.run([sys.executable, "-m", "pytest", "-p", "pytest_probability.plugin", str(bench),
                              "--prob-runs=2", "--prob-json=" + str(report), "-q"], cwd=tmp_path, env=_pytest_env(),
-                            capture_output=True, text=True, timeout=40)
+                            capture_output=True, text=True, encoding="utf-8", timeout=40)
     assert result.returncode == 1, result.stdout + result.stderr
-    rows = json.loads(report.read_text())["rows"]
+    rows = json.loads(report.read_text(encoding="utf-8"))["rows"]
     assert sorted((row["passes"], row["fails"], row["errors"]) for row in rows) == [(0, 0, 2), (0, 2, 0), (2, 0, 0)]
 
 

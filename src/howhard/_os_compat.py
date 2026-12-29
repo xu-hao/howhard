@@ -566,7 +566,7 @@ def _drain_process(process, drain_timeout):
     """Drain subprocess pipes with a bounded timeout so leaked descriptors cannot hang EOF."""
     try:
         process.communicate(timeout=drain_timeout)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, UnicodeError):
         for name in ("stdout", "stderr"):
             stream = getattr(process, name, None)
             # On Windows, Popen._communicate spawns daemon _readerthread(s) that hold

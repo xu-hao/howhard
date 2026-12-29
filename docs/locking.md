@@ -197,11 +197,13 @@ All numbers below were computed directly against `src/howhard/_os_compat.py` and
 - **Local filesystems only.** Like `flock`, `LockFileEx` coordinates processes sharing
   one local OS kernel and local filesystem. Network mounts (NFS, SMB) are outside the
   guarantee and can return different error codes or degrade atomicity.
-- **Scope of issues #241 and #243.** This layer covers `src/howhard/writes.py` and its
-  callers (`storage.py`, `state.py`, `retrieval.py`), Windows state/scratch root discovery,
-  `prototypes.py` scratch-path normalization, and runtime path/encoding/newline handling.
-  Provider subprocess-group teardown (`src/howhard/llm.py`) and end-to-end installed-wheel
-  Windows workflow CI remain tracked separately under epic #240.
+- **Scope across epic #240.** This layer covers `src/howhard/writes.py` and its callers
+  (`storage.py`, `state.py`, `retrieval.py`) for write admission (#241), Windows
+  state/scratch root discovery, `prototypes.py` scratch-path normalization, and runtime
+  path/encoding/newline handling (#243). Provider and skill-check process-tree teardown is
+  documented in [cross-platform process-tree teardown](process-trees.md) (#242), and
+  native Windows full-suite, installed-wheel, plugin, and docs CI coverage is documented in
+  [contributor workflow](contributing.md) (#244).
 - **No forced lease expiry or cross-process preemption.** A suspended but living process
   still owns its kernel lock; waiting clients stop at their own `--write-timeout`.
 - **Single-file tickets smaller than 2 GiB.** The sentinel byte assumes ticket metadata

@@ -28,14 +28,39 @@ def isolated_environment(tmp_path, **values):
     home, temporary = tmp_path / "home", tmp_path / "tmp"
     home.mkdir(exist_ok=True)
     temporary.mkdir(exist_ok=True)
+    if sys.platform == "win32":
+        appdata = home / "AppData" / "Roaming"
+        localappdata = home / "AppData" / "Local"
+        appdata.mkdir(parents=True, exist_ok=True)
+        localappdata.mkdir(parents=True, exist_ok=True)
+        strip = {
+            "PYTHONPATH", "HOWHARD_STATE_DIR", "HOME", "TMPDIR", "TEMP", "TMP",
+            "USERPROFILE", "APPDATA", "LOCALAPPDATA", *(k.upper() for k in values),
+        }
+        environment = {
+            key: value for key, value in os.environ.items()
+            if key.upper() not in strip and not key.upper().startswith("XDG_")
+        }
+        return {
+            **environment,
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(appdata),
+            "LOCALAPPDATA": str(localappdata),
+            "TEMP": str(temporary),
+            "TMP": str(temporary),
+            "TMPDIR": str(temporary),
+            **values,
+        }
     environment = {key: value for key, value in os.environ.items()
-                   if key != "PYTHONPATH" and not key.startswith("XDG_")}
+                   if key not in {"PYTHONPATH", "HOWHARD_STATE_DIR"} and not key.startswith("XDG_")}
     return {**environment, "HOME": str(home), "TMPDIR": str(temporary), **values}
 
 
 def run(tmp_path, *command, cwd=None, umask=-1, **values):
+    kwargs = {"umask": umask} if umask != -1 else {}
     result = subprocess.run(command, cwd=cwd or tmp_path, env=isolated_environment(tmp_path, **values),
-                            umask=umask, text=True, capture_output=True, timeout=120)
+                            text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, **kwargs)
     assert result.returncode == 0, result.stdout + result.stderr
     return result
 
@@ -72,12 +97,14 @@ def test_skills_page_from_the_source_distribution_renders_the_one_snippet(tmp_pa
     source = checkout_copy(tmp_path)
     # A line that exists only in this copy: the page can show it only by reading the file.
     edited = (source / SNIPPET).read_text(encoding="utf-8") + "- Line added by this test.\n"
-    (source / SNIPPET).write_text(edited, encoding="utf-8")
+    (source / SNIPPET).write_text(edited, encoding="utf-8", newline="\n")
     distribution = unpacked_sdist(tmp_path, source)
     configuration, rendered = tmp_path / "configuration", tmp_path / "rendered"
     configuration.mkdir()
     (configuration / "conf.py").write_text(
-        'extensions = ["myst_parser"]\nsource_suffix = {".md": "markdown"}\nmaster_doc = "skills"\n')
+        'extensions = ["myst_parser"]\nsource_suffix = {".md": "markdown"}\nmaster_doc = "skills"\n',
+        encoding="utf-8", newline="\n",
+    )
     run(tmp_path, sys.executable, "-m", "sphinx", "-b", "xml", "-c", str(configuration),
         str(distribution / "docs"), str(rendered))
     blocks = [block.text for block in ElementTree.parse(rendered / "skills.xml").iter("literal_block")
@@ -89,21 +116,32 @@ def test_strict_antigravity_payload_ships_the_snippet(tmp_path):
     clients, recorded = tmp_path / "bin", tmp_path / "strict-payload.json"
     clients.mkdir()
     # Both doubles accept every validation; the strict JSON one records the payload it saw.
-    double = f"""#!{sys.executable}
-import json, sys
+    body = f"""import json, sys
 from pathlib import Path
 if "--strict" in sys.argv and "--json" in sys.argv:
     payload = Path(sys.argv[3])
     Path({str(recorded)!r}).write_text(json.dumps({{
         path.relative_to(payload).as_posix(): path.read_text(encoding="utf-8")
-        for path in payload.rglob("*") if path.is_file()}}))
+        for path in payload.rglob("*") if path.is_file()}}), encoding="utf-8")
 print(json.dumps({{"findings": [], "components": {{"skills": 2}}}}))
 """
-    for name in ("claude", "agy"):
-        (clients / name).write_text(double)
-        (clients / name).chmod(0o755)
-    run(tmp_path, sys.executable, str(ROOT / "scripts/check-plugins.py"), PATH=str(clients))
-    payload = json.loads(recorded.read_text())
+    if sys.platform == "win32":
+        helper = clients / "double.py"
+        helper.write_text(body, encoding="utf-8", newline="\n")
+        for name in ("claude", "agy"):
+            (clients / f"{name}.cmd").write_text(
+                f'@echo off\r\n"{sys.executable}" "{helper}" %*\r\n', encoding="utf-8",
+            )
+        system_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        client_path = f"{clients}{os.pathsep}{system_root}\\System32"
+    else:
+        double = f"#!{sys.executable}\n" + body
+        for name in ("claude", "agy"):
+            (clients / name).write_text(double, encoding="utf-8", newline="\n")
+            (clients / name).chmod(0o755)
+        client_path = str(clients)
+    run(tmp_path, sys.executable, str(ROOT / "scripts/check-plugins.py"), PATH=client_path)
+    payload = json.loads(recorded.read_text(encoding="utf-8"))
     assert payload[SNIPPET] == (ROOT / SNIPPET).read_text(encoding="utf-8")
     assert {".antigravity-plugin/plugin.json", "skills/howhard/SKILL.md",
             "skills/attribute-failure/SKILL.md"} <= set(payload)
@@ -176,15 +214,35 @@ def _write_release_fixture(tmp_path, version="99.88.77"):
     for name, (file_mode, content) in tracked.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        path.chmod(file_mode)
-    (tmp_path / "CLAUDE.md").symlink_to("docs/tracked.md")
+        path.write_text(content, encoding="utf-8", newline="\n")
+        if sys.platform != "win32":
+            path.chmod(file_mode)
     run(tmp_path, "git", "init", "--quiet", "--template=")
-    run(
-        tmp_path, "git", "-c", "core.filemode=true", "add", "--",
-        "src", "docs", "scripts", "tests", "LICENSE", "AGENTS.snippet.md", "benchmarks", "skills",
-        "plugin.json", ".claude-plugin", ".antigravity-plugin", ".agents", "CLAUDE.md",
-    )
+    if sys.platform == "win32":
+        (tmp_path / "CLAUDE.md").write_text("docs/tracked.md", encoding="utf-8", newline="\n")
+        run(
+            tmp_path, "git", "add", "--",
+            "src", "docs", "scripts", "tests", "LICENSE", "AGENTS.snippet.md", "benchmarks", "skills",
+            "plugin.json", ".claude-plugin", ".antigravity-plugin", ".agents",
+        )
+        exec_paths = [name for name, (file_mode, _) in tracked.items() if file_mode == 0o755]
+        run(tmp_path, "git", "update-index", "--chmod=+x", "--", *exec_paths)
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            input=b"docs/tracked.md",
+            cwd=tmp_path,
+            env=isolated_environment(tmp_path),
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8").strip()
+        run(tmp_path, "git", "update-index", "--add", "--cacheinfo", f"120000,{blob},CLAUDE.md")
+    else:
+        (tmp_path / "CLAUDE.md").symlink_to("docs/tracked.md")
+        run(
+            tmp_path, "git", "-c", "core.filemode=true", "add", "--",
+            "src", "docs", "scripts", "tests", "LICENSE", "AGENTS.snippet.md", "benchmarks", "skills",
+            "plugin.json", ".claude-plugin", ".antigravity-plugin", ".agents", "CLAUDE.md",
+        )
     dist = tmp_path / "dist"
     dist.mkdir()
     return dist / f"howhard-{version}-py3-none-any.whl", dist / f"{sdist_root}.tar.gz", wheel_files, tracked
@@ -258,7 +316,13 @@ def test_release_check_accepts_valid_fixture_archives(tmp_path):
         pytest.param("sdist", "howhard-99.88.77/docs/tracked.md", 0o600, "file", None, "0644", id="private-sdist-file"),
         pytest.param("sdist", "howhard-99.88.77/docs", 0o744, "directory", None, "0755", id="private-sdist-directory"),
         pytest.param("wheel", "howhard/worker.py", 0o2644, "file", None, "0644", id="setgid"),
-        pytest.param("sdist", "howhard-99.88.77/scripts/check", 0o644, "file", None, "0755", id="missing-execute"),
+        pytest.param(
+            "sdist", "howhard-99.88.77/scripts/check", 0o644, "file", None, "0755", id="missing-execute",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="Windows NTFS lacks POSIX execute bits (POSIX rejection verified via platform='linux' injection)",
+            ),
+        ),
         pytest.param("wheel", "howhard/worker.py", 0o755, "file", None, "0644", id="unexpected-execute"),
         pytest.param("wheel", "howhard/editor-backup.py", 0o644, "file", None, "a Git-tracked path", id="untracked-wheel"),
         pytest.param("sdist", "howhard-99.88.77/scripts/backup.pyc", 0o644, "file", None, "a Git-tracked path", id="untracked-sdist"),
@@ -319,7 +383,8 @@ def test_release_check_rejects_invalid_archive_members(
 
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
-        cwd=tmp_path, env=isolated_environment(tmp_path), text=True, capture_output=True, timeout=10,
+        cwd=tmp_path, env=isolated_environment(tmp_path), text=True, encoding="utf-8", errors="replace",
+        capture_output=True, timeout=10,
     )
     archive_name = wheel.name if artifact == "wheel" else sdist.name
     if member_kind == "symlink":
@@ -368,12 +433,14 @@ def test_release_check_rejects_archives_without_the_license(tmp_path, defect, ex
     _write_valid_sdist(sdist, version, tracked)
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only"],
-        cwd=tmp_path, env=isolated_environment(tmp_path), text=True, capture_output=True, timeout=10,
+        cwd=tmp_path, env=isolated_environment(tmp_path), text=True, encoding="utf-8", errors="replace",
+        capture_output=True, timeout=10,
     )
     assert result.returncode != 0, result.stdout + result.stderr
     assert f"AssertionError: {expected}" in result.stderr.splitlines(), result.stdout + result.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX umask is not supported on Windows")
 def test_release_build_matches_git_modes_under_restrictive_umask(tmp_path):
     if not (ROOT / ".git").exists():
         pytest.skip("The committed build fixture requires a Git checkout")
@@ -401,3 +468,12 @@ def test_release_build_matches_git_modes_under_restrictive_umask(tmp_path):
             name = info.name.partition("/")[2]
             expected = 0o755 if info.isdir() else 0o644 if name == "PKG-INFO" else tracked[name]
             assert info.mode == expected, info.name
+
+
+def test_release_build_and_archive_check_succeed_on_clean_clone(tmp_path):
+    if not (ROOT / ".git").exists():
+        pytest.skip("The committed build fixture requires a Git checkout")
+    source = tmp_path / "checkout"
+    run(tmp_path, "git", "clone", "--quiet", "--no-local", str(ROOT), str(source))
+    run(tmp_path, sys.executable, "-m", "build", "--no-isolation", cwd=source)
+    run(tmp_path, sys.executable, str(ROOT / "scripts/verify-wheel.py"), "--archives-only", cwd=source)

@@ -13,10 +13,10 @@ import tempfile
 
 source = Path(__file__).resolve().parents[1]
 try:
-    from howhard._os_compat import run_process_tree
+    from howhard._os_compat import is_link_or_junction, run_process_tree
 except ModuleNotFoundError:
     sys.path.insert(0, str(source / "src"))
-    from howhard._os_compat import run_process_tree
+    from howhard._os_compat import is_link_or_junction, run_process_tree
 
 agents = ["codex", "claude-code", "antigravity", "antigravity-cli"]
 skills = ["howhard", "attribute-failure"]
@@ -36,6 +36,8 @@ def run(project, *arguments):
         cwd=project,
         env=environment,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -56,7 +58,11 @@ with tempfile.TemporaryDirectory(prefix="howhard-standard-skills-") as temporary
             if original.is_file():
                 relative = original.relative_to(source / "skills" / skill)
                 assert (installed / relative).read_bytes() == original.read_bytes()
-        assert (project / ".claude/skills" / skill).is_symlink()
+        claude_skill = project / ".claude/skills" / skill
+        if sys.platform == "win32":
+            assert is_link_or_junction(claude_skill) or claude_skill.is_dir()
+        else:
+            assert claude_skill.is_symlink()
     for agent in agents:
         listed = run(project, "list", "--agent", agent)
         assert all(skill in listed for skill in skills)

@@ -1,15 +1,27 @@
 # Quickstart
 
-You need Python 3.11+, a POSIX shell, Git and a current Codex, Claude Code or
-Antigravity client with native plugin support.
+You need Python 3.11+, Git, a POSIX shell or Windows PowerShell (native Windows without
+WSL is supported), and a current Codex, Claude Code or Antigravity client with native
+plugin support.
 
 ## Install the backend
 
-Run these commands from the project where you want to use howhard:
+Run these commands from the project where you want to use howhard.
+
+Linux / macOS (POSIX shell):
 
 ```sh
 python3 -m venv .venv-howhard
 . .venv-howhard/bin/activate
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.3.3"
+howhard --version
+```
+
+Windows (PowerShell):
+
+```powershell
+py -3.11 -m venv .venv-howhard
+.\.venv-howhard\Scripts\Activate.ps1
 python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.3.3"
 howhard --version
 ```
@@ -21,8 +33,11 @@ store keeps working after the upgrade: read the
 
 Keep this environment active and start your coding agent from the same shell so it
 can find `howhard`. If an existing GUI session cannot find it, configure the absolute
-path to your project's `.venv-howhard/bin/howhard`; reopening a GUI does not activate
-the shell's environment.
+path to your project's `.venv-howhard/bin/howhard` (Linux/macOS) or
+`.venv-howhard\Scripts\howhard.exe` (Windows); reopening a GUI does not activate
+the shell's environment. On Windows, PowerShell script execution policy may require
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` before sourcing `Activate.ps1`,
+or you can invoke `.\.venv-howhard\Scripts\howhard.exe` directly without activation.
 
 ## Install the native plugin
 
@@ -160,7 +175,10 @@ and agents by model family with `howhard names import --file NAMES.json`
 ({ref}`names for older decisions <imported-names>`); nothing requires it.
 
 Git worktrees share repository state while each task captures its current checkout.
-Plain folders use local `.howhard`. `paths` shows the resolved locations; the
+Plain folders use local `.howhard`. On native Windows, `%LOCALAPPDATA%` and `%TEMP%`
+(or `%TMP%`) expand inside `HOWHARD_STATE_DIR` and configured path settings, and
+Windows temporary scratch paths are normalized alongside POSIX `/var/tmp` and `/tmp`.
+`paths` shows the resolved locations; the
 [context contract](context.md) explains task snapshots and explicit store selection.
 `report` summarizes observed actions, not unrun alternatives or proven routing
 superiority. Use the [real-project evaluation guide](evaluation.md) to assess learning

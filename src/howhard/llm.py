@@ -32,24 +32,25 @@ def run_json(argv, payload, *, timeout=None):
         try:
             process, stdout, stderr = run_process_tree(
                 argv,
-                input=json.dumps(payload, ensure_ascii=True, allow_nan=False),
+                input=json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("ascii"),
                 timeout=timeout or SETTINGS["timeout_seconds"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=directory,
-                text=True,
             )
         except subprocess.TimeoutExpired as exc:
             raise LLMError("LLM inference timed out; process group stopped") from exc
         except OSError as exc:
             raise LLMError(f"LLM command could not start: {exc}") from exc
     if process.returncode:
-        raise LLMError(f"LLM command exited {process.returncode}: {stderr.strip()[-400:]}")
+        err_text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, (bytes, bytearray)) else str(stderr)
+        raise LLMError(f"LLM command exited {process.returncode}: {err_text.strip()[-400:]}")
     if len(stdout) > 10 * 1024 * 1024:
         raise LLMError("LLM response exceeded 10 MiB")
     try:
-        value = json.loads(stdout)
+        text = stdout.decode("utf-8") if isinstance(stdout, (bytes, bytearray)) else stdout
+        value = json.loads(text)
     except (ValueError, UnicodeError) as exc:
         raise LLMError("LLM command returned invalid JSON") from exc
     if not isinstance(value, dict):

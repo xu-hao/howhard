@@ -12,6 +12,7 @@ import pytest
 import zstandard as zstd
 
 from howhard import Engine, decisions, payload_store
+from howhard._os_compat import is_link_or_junction
 from howhard.cli import main
 from howhard.context import canonical, digest
 from howhard.decisions import exists, load, summaries
@@ -31,6 +32,7 @@ def _run_migrate(*args):
     return subprocess.run(
         [sys.executable, str(SCRIPT), *map(str, args)],
         text=True,
+        encoding="utf-8",
         capture_output=True,
         check=False,
     )
@@ -256,23 +258,43 @@ def test_standalone_migrate_payloads_refuses_invalid_symlink_unclaimed_and_forei
     assert bad_path.is_file()
     bad_path.unlink()
 
-    # 4. Symlinked payload file is refused and left unlinked.
+    # 4. Symlinked payload file is refused and left unlinked (when OS allows file symlinks).
     target = tmp_path / "external.json"
     target.write_bytes(canonical(v1))
     sym_file = dec_dir / f"{v1_id}.json"
-    sym_file.symlink_to(target)
-    res_sym_file = _run_migrate("--directory", claimed_proj)
-    assert res_sym_file.returncode == 2
-    assert "non-regular payload" in res_sym_file.stderr
-    assert sym_file.is_symlink() and target.is_file()
-    sym_file.unlink()
+    created_file_symlink = False
+    try:
+        sym_file.symlink_to(target)
+        created_file_symlink = True
+    except OSError as exc:
+        if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+            raise
+    if created_file_symlink:
+        res_sym_file = _run_migrate("--directory", claimed_proj)
+        assert res_sym_file.returncode == 2
+        assert "non-regular payload" in res_sym_file.stderr
+        assert sym_file.is_symlink() and target.is_file()
+        sym_file.unlink()
     dec_dir.rmdir()
 
-    # 5. Symlinked legacy directory is refused without mutation.
+    # 5. Symlinked (or Windows junction) legacy directory is refused without mutation.
     ext_dir = tmp_path / "ext-decisions"
     ext_dir.mkdir()
-    (root / "decisions").symlink_to(ext_dir)
-    res_sym_dir = _run_migrate("--directory", claimed_proj)
-    assert res_sym_dir.returncode == 2
-    assert "refusing legacy directory symlink" in res_sym_dir.stderr
-    assert (root / "decisions").is_symlink()
+    dec_link = root / "decisions"
+    used_junction = False
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(ext_dir), str(dec_link))
+        used_junction = True
+    else:
+        dec_link.symlink_to(ext_dir)
+    try:
+        res_sym_dir = _run_migrate("--directory", claimed_proj)
+        assert res_sym_dir.returncode == 2
+        assert "refusing legacy directory symlink" in res_sym_dir.stderr
+        assert is_link_or_junction(dec_link)
+    finally:
+        if used_junction:
+            os.rmdir(dec_link)
+        elif dec_link.is_symlink():
+            dec_link.unlink()

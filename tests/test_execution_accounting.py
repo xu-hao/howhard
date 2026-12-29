@@ -2,6 +2,7 @@
 from conftest import forecast_request
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -544,12 +545,21 @@ def test_billed_receipt_must_identify_same_execution(tmp_path):
         validate(usage)
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO requires os.mkfifo")
 def test_nonregular_source_is_refused_before_opening_fifo(tmp_path):
-    import os
     manifest = artifact(tmp_path, codex_events())
     path = tmp_path / "owned-events.jsonl"
     path.unlink()
     os.mkfifo(path)
+    with pytest.raises(HowHardError, match="regular|source|file"):
+        collect(manifest)
+
+
+def test_nonregular_directory_source_is_refused(tmp_path):
+    manifest = artifact(tmp_path, codex_events())
+    path = tmp_path / "owned-events.jsonl"
+    path.unlink()
+    path.mkdir()
     with pytest.raises(HowHardError, match="regular|source|file"):
         collect(manifest)
 
@@ -794,13 +804,13 @@ def test_a_captured_codex_0_173_exec_stream_collects_complete_usage(tmp_path, mo
     # completed turn adds cache_write_input_tokens beside the fields 0.166.0 reported.
     from howhard.cli import main
     monkeypatch.chdir(tmp_path)
-    session = json.loads(CODEX_0_173.read_text().splitlines()[0])["thread_id"]
+    session = json.loads(CODEX_0_173.read_text(encoding="utf-8").splitlines()[0])["thread_id"]
     manifest = {"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "0.173.0",
                 "adapter": "codex-exec-v1", "source": str(CODEX_0_173), "session_id": session, "scope": "self",
                 "start": 0, "end": CODEX_0_173.stat().st_size, "completed": True, "provider": "openai",
                 "model": "fixture-model", "service_tier": None}
     path = tmp_path / "manifest.json"
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     assert main(["usage", "collect", "--manifest", str(path)]) == 0
     envelope = json.loads(capsys.readouterr().out)
     assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "0.173.0"
@@ -869,13 +879,13 @@ CLAUDE_2_1_337_SESSION = Path(__file__).parent / "fixtures" / "claude-session-2.
 def test_a_captured_codex_0_174_exec_stream_collects_complete_usage(tmp_path, monkeypatch, capsys):
     from howhard.cli import main
     monkeypatch.chdir(tmp_path)
-    session = json.loads(CODEX_0_174_EXEC.read_text().splitlines()[0])["thread_id"]
+    session = json.loads(CODEX_0_174_EXEC.read_text(encoding="utf-8").splitlines()[0])["thread_id"]
     manifest = {"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "0.174.0",
                 "adapter": "codex-exec-v1", "source": str(CODEX_0_174_EXEC), "session_id": session, "scope": "self",
                 "start": 0, "end": CODEX_0_174_EXEC.stat().st_size, "completed": True, "provider": "openai",
                 "model": "fixture-model", "service_tier": None}
     path = tmp_path / "manifest.json"
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     assert main(["usage", "collect", "--manifest", str(path)]) == 0
     envelope = json.loads(capsys.readouterr().out)
     assert envelope["status"] == "complete" and envelope["provenance"]["host_version"] == "0.174.0"
@@ -884,7 +894,7 @@ def test_a_captured_codex_0_174_exec_stream_collects_complete_usage(tmp_path, mo
 
 
 def test_a_captured_codex_0_174_session_transcript_collects_complete_usage():
-    session = json.loads(CODEX_0_174_SESSION.read_text().splitlines()[0])["payload"]["id"]
+    session = json.loads(CODEX_0_174_SESSION.read_text(encoding="utf-8").splitlines()[0])["payload"]["id"]
     envelope = collect({"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "0.174.0",
                         "adapter": "codex-session-v1", "source": str(CODEX_0_174_SESSION), "session_id": session,
                         "scope": "self", "start": 0, "end": CODEX_0_174_SESSION.stat().st_size, "completed": True,
@@ -895,7 +905,7 @@ def test_a_captured_codex_0_174_session_transcript_collects_complete_usage():
 
 
 def test_a_captured_claude_2_1_337_session_transcript_collects_complete_usage(tmp_path):
-    session = json.loads(CLAUDE_2_1_337_SESSION.read_text().splitlines()[0])["sessionId"]
+    session = json.loads(CLAUDE_2_1_337_SESSION.read_text(encoding="utf-8").splitlines()[0])["sessionId"]
     envelope = collect({"format": "howhard-usage-manifest-v1", "execution_id": "execution", "host_version": "2.1.337",
                         "adapter": "claude-session-v1", "source": str(CLAUDE_2_1_337_SESSION), "session_id": session,
                         "scope": "self", "start": 0, "end": CLAUDE_2_1_337_SESSION.stat().st_size, "completed": True,

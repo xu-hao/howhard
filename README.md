@@ -22,10 +22,12 @@ failure guarantee. Without a usable LLM forecast, routing stops explicitly.
 
 ## Quickstart
 
-You need Python 3.11+, a POSIX shell, Git and a current Codex, Claude Code or
-Antigravity client with native plugin support.
+You need Python 3.11+, Git, a POSIX shell or Windows PowerShell (no WSL required), and a
+current Codex, Claude Code or Antigravity client with native plugin support.
 
 Install the 7.1 backend from the tagged GitHub release in your project directory:
+
+Linux / macOS (POSIX shell):
 
 ```sh
 python3 -m venv .venv-howhard
@@ -34,9 +36,20 @@ python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.3.
 howhard --version
 ```
 
+Windows (PowerShell):
+
+```powershell
+py -3.11 -m venv .venv-howhard
+.\.venv-howhard\Scripts\Activate.ps1
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.3.3"
+howhard --version
+```
+
 Expect `howhard 7.3.3`. Keep the environment active and start your agent from the same
 shell so it can find `howhard`. An existing GUI session may need the absolute path to
-`.venv-howhard/bin/howhard` in your project.
+`.venv-howhard/bin/howhard` (POSIX) or `.venv-howhard\Scripts\howhard.exe` (Windows) in
+your project. On Windows, user-level defaults resolve under `%LOCALAPPDATA%\howhard` and
+temporary/scratch normalization recognizes `%TEMP%` and `%TMP%`.
 
 Install the native plugin for your host:
 
