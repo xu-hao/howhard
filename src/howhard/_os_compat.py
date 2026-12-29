@@ -7,6 +7,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -393,12 +394,33 @@ def same_path_text(first, second, *, is_win32=None):
         return True
 
 
-def is_link_or_junction(path):
+FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+
+
+def is_link_or_junction(path, *, is_win32=None, lstat=None):
     path = Path(path)
-    if path.is_symlink():
+    if lstat is None:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if callable(is_junction) and is_junction():
+            return True
+    if not is_win32_platform(is_win32):
+        return False
+    stat_fn = os.lstat if lstat is None else lstat
+    try:
+        st = stat_fn(path)
+    except OSError:
+        return False
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    if reparse_tag in (IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK):
         return True
-    is_junction = getattr(path, "is_junction", None)
-    return bool(is_junction and is_junction())
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
+        return reparse_tag == 0
+    return False
 
 
 def is_ignored_part(part, ignored_names, *, is_win32=None):
@@ -566,7 +588,7 @@ def _drain_process(process, drain_timeout):
     """Drain subprocess pipes with a bounded timeout so leaked descriptors cannot hang EOF."""
     try:
         process.communicate(timeout=drain_timeout)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, UnicodeError):
         for name in ("stdout", "stderr"):
             stream = getattr(process, name, None)
             # On Windows, Popen._communicate spawns daemon _readerthread(s) that hold

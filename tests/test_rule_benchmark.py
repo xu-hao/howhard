@@ -101,7 +101,7 @@ def test_dataset_is_self_contained_and_covers_conditional_failures():
 
 @pytest.mark.parametrize("change", ["unknown-rule", "duplicate-case", "missing-rationale", "empty-labels"])
 def test_invalid_gold_data_is_refused(tmp_path, change):
-    data = json.loads((ROOT / "benchmarks/rule_cases.json").read_text())
+    data = json.loads((ROOT / "benchmarks/rule_cases.json").read_text(encoding="utf-8"))
     if change == "unknown-rule":
         data["cases"][0]["applicable"] = ["not-a-rule"]
     elif change == "duplicate-case":
@@ -111,7 +111,7 @@ def test_invalid_gold_data_is_refused(tmp_path, change):
     else:
         data["cases"][0]["applicable"] = []
     path = tmp_path / "bad.json"
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="benchmark"):
         load_dataset(path)
 
@@ -130,10 +130,10 @@ def test_explicit_benchmark_collection_is_unarmed_without_model_imports(tmp_path
     result = subprocess.run([sys.executable, "-c", 'import sys,pytest; sys.modules["fastembed"]=None; raise SystemExit(pytest.main(sys.argv[1:]))',
                              "-p", "pytest_probability.plugin", "benchmarks/bench_rule_retrieval.py", "--prob-runs=2",
                              "--prob-json=" + str(report), "-q"], cwd=ROOT, env=_pytest_env(),
-                            capture_output=True, text=True, timeout=40)
+                            capture_output=True, text=True, encoding="utf-8", timeout=40)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "320 skipped" in result.stdout
-    content = json.loads(report.read_text())
+    content = json.loads(report.read_text(encoding="utf-8"))
     assert content["records"] == []
 
 
@@ -152,9 +152,9 @@ def bench_grade(result):
     report = tmp_path / "report.json"
     result = subprocess.run([sys.executable, "-m", "pytest", "-p", "pytest_probability.plugin", str(bench),
                              "--prob-runs=2", "--prob-json=" + str(report), "-q"], cwd=tmp_path, env=_pytest_env(),
-                            capture_output=True, text=True, timeout=40)
+                            capture_output=True, text=True, encoding="utf-8", timeout=40)
     assert result.returncode == 1, result.stdout + result.stderr
-    rows = json.loads(report.read_text())["rows"]
+    rows = json.loads(report.read_text(encoding="utf-8"))["rows"]
     assert sorted((row["passes"], row["fails"], row["errors"]) for row in rows) == [(0, 0, 2), (0, 2, 0), (2, 0, 0)]
 
 
@@ -165,7 +165,7 @@ def test_failed_benchmark_assertion_retains_the_observation(tmp_path, monkeypatc
     case = Case("wrong-top", "diagnostic", "task", ("a",), "grading only")
     with pytest.raises(AssertionError):
         bench.bench_rule_ranking(case, "whole-rule")
-    row = json.loads((tmp_path / "observations.jsonl").read_text())
+    row = json.loads((tmp_path / "observations.jsonl").read_text(encoding="utf-8"))
     assert row["status"] == "fail" and row["ranking"] == ["b", "a"]
     assert row["metrics"]["candidate_recall"] == 1 and not row["metrics"]["top1_correct"]
     assert row["cost_usd"] is None
@@ -181,7 +181,7 @@ def test_benchmark_infrastructure_errors_are_retained_as_errors(tmp_path, monkey
     monkeypatch.setattr(bench, "retriever", Broken())
     with pytest.raises(RuntimeError):
         bench.bench_rule_ranking(Case("broken", "diagnostic", "task", ("a",), "grading only"), "whole-rule")
-    row = json.loads((tmp_path / "observations.jsonl").read_text())
+    row = json.loads((tmp_path / "observations.jsonl").read_text(encoding="utf-8"))
     assert row["status"] == "error" and row["error_type"] == type(error).__name__
     assert "metrics" not in row
 
@@ -213,6 +213,6 @@ def test_benchmark_teardown_removes_only_its_owned_cache(tmp_path, monkeypatch, 
     finally:
         bench.teardown()
     assert not caches[0].exists()
-    assert json.loads((tmp_path / "results/manifest.json").read_text())["status"] == ("setup-error" if setup_fails else "ready")
+    assert json.loads((tmp_path / "results/manifest.json").read_text(encoding="utf-8"))["status"] == ("setup-error" if setup_fails else "ready")
     with pytest.raises(FileExistsError):
         bench.setup()

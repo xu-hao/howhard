@@ -3,8 +3,10 @@ from conftest import forecast_request
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -141,7 +143,7 @@ def test_cli_native_input_evidence_and_paths_without_project_adapter(tmp_path, m
 
 def test_git_worktrees_share_store_capture_current_tree_and_isolate_repositories(tmp_path):
     def git(directory, *args):
-        return subprocess.check_output(["git", "-C", str(directory), *args], text=True).strip()
+        return subprocess.check_output(["git", "-C", str(directory), *args], text=True, encoding="utf-8").strip()
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -363,33 +365,57 @@ def test_state_directory_cannot_replace_or_contain_capture_root(tmp_path, ancest
     assert sorted(p.name for p in project.iterdir()) == ["README.md"]
 
 
+def _create_dir_alias(alias, target):
+    """Create a directory symlink on POSIX or a directory junction on Windows (no elevation needed)."""
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(alias))
+        return True
+    alias.symlink_to(target, target_is_directory=True)
+    return False
+
+
+def _remove_dir_alias(alias, is_junction):
+    if is_junction:
+        os.rmdir(alias)
+    elif alias.is_symlink():
+        alias.unlink()
+
+
 def test_default_state_symlink_cannot_resolve_to_capture_root(tmp_path):
-    (tmp_path / "README.md").write_text("Keep this project source")
+    (tmp_path / "README.md").write_text("Keep this project source", encoding="utf-8")
     (tmp_path / "pending.jsonl").write_bytes(b"")
-    (tmp_path / ".howhard").symlink_to(tmp_path, target_is_directory=True)
-    before = sorted(p.name for p in tmp_path.iterdir())
-    with pytest.raises(HowHardError, match="capture root"):
-        Engine(directory=tmp_path)
-    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    alias = tmp_path / ".howhard"
+    used_junction = _create_dir_alias(alias, tmp_path)
+    try:
+        before = sorted(p.name for p in tmp_path.iterdir())
+        with pytest.raises(HowHardError, match="capture root"):
+            Engine(directory=tmp_path)
+        assert sorted(p.name for p in tmp_path.iterdir()) == before
+    finally:
+        _remove_dir_alias(alias, used_junction)
 
 
 def test_custom_nested_state_is_excluded_from_capture_and_retrieval(tmp_path):
-    (tmp_path / "README.md").write_text("Current source")
-    (tmp_path / "main.py").write_text("def rollback(): pass\n")
+    (tmp_path / "README.md").write_text("Current source", encoding="utf-8")
+    (tmp_path / "main.py").write_text("def rollback(): pass\n", encoding="utf-8")
     state = tmp_path / "custom-learning-store"
     engine = Engine(directory=tmp_path, state_directory=state)
     first = engine.pick("task", native_candidates=[native()], seed=3)
     engine.memory.add("Lesson", "Learning state is not source context")
-    (state / "lesson.md").write_text("Private learned notes")
+    (state / "lesson.md").write_text("Private learned notes", encoding="utf-8")
     second = engine.pick("task", native_candidates=[native()], seed=3)
     assert first["context"] == second["context"]
     assert second["context"]["project_context"]["parameters"]["files"] == 2
     request = engine.prepare("task", native_candidates=[native()])
-    for path in ("custom-learning-store/lesson.md", "state-alias/lesson.md"):
-        if not (tmp_path / "state-alias").exists():
-            (tmp_path / "state-alias").symlink_to(state, target_is_directory=True)
-        with pytest.raises(HowHardError, match="state|excluded|outside"):
-            engine.retrieve(request["request_id"], [{"tool": "project.read", "path": path}])
-    (tmp_path / "README.md").write_text("Source has actually changed")
+    alias = tmp_path / "state-alias"
+    used_junction = _create_dir_alias(alias, state)
+    try:
+        for path in ("custom-learning-store/lesson.md", "state-alias/lesson.md"):
+            with pytest.raises(HowHardError, match="state|excluded|outside"):
+                engine.retrieve(request["request_id"], [{"tool": "project.read", "path": path}])
+    finally:
+        _remove_dir_alias(alias, used_junction)
+    (tmp_path / "README.md").write_text("Source has actually changed", encoding="utf-8")
     changed = engine.pick("task", native_candidates=[native()], seed=3)
     assert changed["context"] != first["context"]

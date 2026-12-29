@@ -22,11 +22,11 @@ def test_retired_skill_copier_is_rejected_before_project_state(tmp_path, monkeyp
 def test_canonical_native_example_preserves_supplied_identity(tmp_path, monkeypatch, capsys):
     from howhard import Engine
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "task.txt").write_text("Verify rollback at the public boundary")
+    (tmp_path / "task.txt").write_text("Verify rollback at the public boundary", encoding="utf-8")
     (tmp_path / "host-candidates.json").write_text(json.dumps([
         {"model": "actual-native-model", "effort": "ultra"},
-    ]))
-    workflow = (Path(__file__).resolve().parents[1] / "skills/howhard/references/workflow.md").read_text()
+    ]), encoding="utf-8")
+    workflow = (Path(__file__).resolve().parents[1] / "skills/howhard/references/workflow.md").read_text(encoding="utf-8")
     example = workflow.split("```python\n", 1)[1].split("```", 1)[0]
     exec(compile(example, "canonical-workflow-example", "exec"), {})
     request = json.loads(capsys.readouterr().out)

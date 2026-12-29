@@ -1008,3 +1008,356 @@ def test_reentrant_admit_and_external_guard_timeout(tmp_path):
         proc.join(10)
         assert proc.exitcode == 0
     assert writes.status(store)["entries"] == []
+
+
+def test_win32_cleanup_serializes_ticket_teardown_under_queue_lock(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    store = tmp_path / "store"
+    events = []
+    guard_held = {"count": 0}
+    real_open = Path.open
+    real_unlink = Path.unlink
+
+    class RecordingWinLocker:
+        def __init__(self, *, block_cleanup_guard=False):
+            self.block_cleanup_guard = block_cleanup_guard
+            self.in_cleanup = False
+
+        def lock(self, handle, *, exclusive=True, blocking=False):
+            name = Path(handle.name).name
+            if name == "write-queue.lock":
+                if self.in_cleanup and self.block_cleanup_guard:
+                    raise BlockingIOError(errno.EAGAIN, "guard held externally")
+                guard_held["count"] += 1
+                events.append(("lock", "queue-guard"))
+            else:
+                events.append(("lock", "ticket"))
+
+        def unlock(self, handle):
+            name = Path(handle.name).name
+            if name == "write-queue.lock":
+                guard_held["count"] -= 1
+                events.append(("unlock", "queue-guard"))
+            else:
+                events.append(("unlock", "ticket", guard_held["count"]))
+
+        def close_before_unlink(self):
+            return True
+
+    class TrackingHandle:
+        def __init__(self, inner, is_ticket):
+            self._inner = inner
+            self._is_ticket = is_ticket
+
+        def close(self):
+            if self._is_ticket and not self._inner.closed:
+                events.append(("close", "ticket", guard_held["count"]))
+            return self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def patched_open(self, mode="r", *args, **kwargs):
+        inner = real_open(self, mode, *args, **kwargs)
+        return TrackingHandle(inner, is_ticket=self.parent.name == "write-queue")
+
+    def patched_unlink(self, missing_ok=False):
+        if self.parent.name == "write-queue":
+            events.append(("unlink", "ticket", guard_held["count"]))
+        return real_unlink(self, missing_ok=missing_ok)
+
+    locker = RecordingWinLocker()
+    monkeypatch.setattr(_os_compat, "_default_locker", locker)
+    monkeypatch.setattr(Path, "open", patched_open)
+    monkeypatch.setattr(Path, "unlink", patched_unlink)
+
+    with writes.admit(store, operation="serialized-cleanup"):
+        events.clear()
+        locker.in_cleanup = True
+
+    assert events == [
+        ("lock", "queue-guard"),
+        ("unlock", "ticket", 1),
+        ("close", "ticket", 1),
+        ("unlink", "ticket", 1),
+        ("unlock", "queue-guard"),
+    ]
+    assert list((store / "write-queue").glob("*.json")) == []
+
+    # If write-queue.lock stays externally contended during cleanup, bounded fallback
+    # still unlocks, closes, and unlinks the ticket without hanging or leaking.
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    contended_locker = RecordingWinLocker(block_cleanup_guard=True)
+    monkeypatch.setattr(_os_compat, "_default_locker", contended_locker)
+    with writes.admit(store, operation="fallback-cleanup"):
+        events.clear()
+        contended_locker.in_cleanup = True
+    assert ("unlock", "ticket", 0) in events
+    assert ("close", "ticket", 0) in events
+    assert ("unlink", "ticket", 0) in events
+    assert sleeps, "expected bounded backoff attempts before falling back"
+    assert list((store / "write-queue").glob("*.json")) == []
+
+
+def test_win32_cleanup_teardown_survives_interrupt_during_contended_guard(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    real_open = Path.open
+    real_unlink = Path.unlink
+
+    for active_exc in (False, True):
+        store = tmp_path / f"store-interrupt-{active_exc}"
+        events = []
+        guard_handles = []
+
+        class ContendedWinLocker:
+            def __init__(self):
+                self.in_cleanup = False
+
+            def lock(self, handle, *, exclusive=True, blocking=False):
+                if Path(handle.name).name == "write-queue.lock" and self.in_cleanup:
+                    raise BlockingIOError(errno.EAGAIN, "guard contended")
+                return None
+
+            def unlock(self, handle):
+                if Path(handle.name).parent.name == "write-queue":
+                    events.append(("unlock", "ticket"))
+                return None
+
+            def close_before_unlink(self):
+                return True
+
+        class TrackingHandle:
+            def __init__(self, inner, role):
+                self._inner = inner
+                self._role = role
+
+            def close(self):
+                if not self._inner.closed:
+                    events.append(("close", self._role))
+                return self._inner.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def patched_open(self, mode="r", *args, **kwargs):
+            inner = real_open(self, mode, *args, **kwargs)
+            role = "ticket" if self.parent.name == "write-queue" else "guard"
+            wrapped = TrackingHandle(inner, role)
+            if role == "guard":
+                guard_handles.append(inner)
+            return wrapped
+
+        def patched_unlink(self, missing_ok=False):
+            if self.parent.name == "write-queue":
+                events.append(("unlink", "ticket"))
+            return real_unlink(self, missing_ok=missing_ok)
+
+        def interrupt_sleep(_seconds):
+            raise KeyboardInterrupt("ctrl-c during contended guard wait")
+
+        locker = ContendedWinLocker()
+        with monkeypatch.context() as m:
+            m.setattr(_os_compat, "_default_locker", locker)
+            m.setattr(Path, "open", patched_open)
+            m.setattr(Path, "unlink", patched_unlink)
+            m.setattr(time, "sleep", interrupt_sleep)
+            if active_exc:
+                with pytest.raises(RuntimeError, match="primary body boom"):
+                    with writes.admit(store, operation="interrupt-with-active-error"):
+                        events.clear()
+                        locker.in_cleanup = True
+                        raise RuntimeError("primary body boom")
+            else:
+                with pytest.raises(KeyboardInterrupt, match="ctrl-c during contended guard wait"):
+                    with writes.admit(store, operation="interrupt-clean-exit"):
+                        events.clear()
+                        locker.in_cleanup = True
+
+        assert ("unlock", "ticket") in events
+        assert ("close", "ticket") in events
+        assert ("unlink", "ticket") in events
+        assert events.index(("unlock", "ticket")) < events.index(("close", "ticket")) < events.index(("unlink", "ticket"))
+        assert all(h.closed for h in guard_handles), "write-queue.lock handle leaked on interrupt"
+        assert list((store / "write-queue").glob("*.json")) == []
+
+
+def test_win32_probe_and_status_tolerate_transient_delete_pending_and_reject_acl(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    class FakeWinLocker:
+        def __init__(self, *, report_live=False):
+            self.report_live = report_live
+
+        def lock(self, handle, *, exclusive=True, blocking=False):
+            if self.report_live and Path(handle.name).parent.name == "write-queue":
+                raise BlockingIOError(errno.EAGAIN, "live ticket")
+            return None
+
+        def unlock(self, handle):
+            return None
+
+        def close_before_unlink(self):
+            return True
+
+    store = tmp_path / "store"
+    queue_dir = store / "write-queue"
+    queue_dir.mkdir(parents=True)
+    real_open = Path.open
+    real_read_bytes = Path.read_bytes
+
+    # 1. Transient STATUS_DELETE_PENDING (PermissionError with winerror=None or 5) on an
+    # older ticket during admit() clears to FileNotFoundError and lets admission succeed.
+    for winerror in (None, _os_compat.ERROR_ACCESS_DENIED):
+        vanishing = queue_dir / f"{1:020d}-{'a' * 24}.json"
+        vanishing.write_text("{}", encoding="utf-8")
+        attempts = {"count": 0}
+        sleeps = []
+
+        def transient_open(self, mode="r", *args, **kwargs):
+            if self == vanishing and mode == "r+b":
+                attempts["count"] += 1
+                if attempts["count"] <= 2:
+                    err = PermissionError(errno.EACCES, "Permission denied", str(self))
+                    if winerror is not None:
+                        err.winerror = winerror
+                    raise err
+                vanishing.unlink(missing_ok=True)
+                raise FileNotFoundError(errno.ENOENT, "vanished", str(self))
+            return real_open(self, mode, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(_os_compat, "_default_locker", FakeWinLocker())
+            m.setattr(Path, "open", transient_open)
+            m.setattr(time, "sleep", sleeps.append)
+            with writes.admit(store, operation="after-delete-pending"):
+                pass
+        assert attempts["count"] == 3
+        assert len(sleeps) == 2
+
+    # 2. Transient STATUS_DELETE_PENDING during writes.status() read_bytes() skips vanished ticket.
+    vanishing_status = queue_dir / f"{1:020d}-{'b' * 24}.json"
+    vanishing_status.write_text("{}", encoding="utf-8")
+    read_attempts = {"count": 0}
+    status_sleeps = []
+
+    def transient_read_bytes(self):
+        if self == vanishing_status:
+            read_attempts["count"] += 1
+            if read_attempts["count"] == 1:
+                raise PermissionError(errno.EACCES, "Permission denied", str(self))
+            vanishing_status.unlink(missing_ok=True)
+            raise FileNotFoundError(errno.ENOENT, "vanished", str(self))
+        return real_read_bytes(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(_os_compat, "_default_locker", FakeWinLocker(report_live=True))
+        m.setattr(Path, "read_bytes", transient_read_bytes)
+        m.setattr(time, "sleep", status_sleeps.append)
+        assert writes.status(store)["entries"] == []
+    assert read_attempts["count"] == 2
+    assert len(status_sleeps) == 1
+
+    # 3. Permanent ACL denial still raises WriteDependencyError in both admit() and status().
+    acl_ticket = queue_dir / f"{1:020d}-{'c' * 24}.json"
+    acl_ticket.write_text("{}", encoding="utf-8")
+
+    def permanent_open_acl(self, mode="r", *args, **kwargs):
+        if self == acl_ticket and mode == "r+b":
+            err = PermissionError(errno.EACCES, "permanent acl", str(self))
+            err.winerror = _os_compat.ERROR_ACCESS_DENIED
+            raise err
+        return real_open(self, mode, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(_os_compat, "_default_locker", FakeWinLocker())
+        m.setattr(Path, "open", permanent_open_acl)
+        m.setattr(time, "sleep", lambda _: None)
+        with pytest.raises(WriteDependencyError, match="permanent acl"):
+            with writes.admit(store, operation="acl-admit"):
+                pass
+        with pytest.raises(WriteDependencyError, match="permanent acl"):
+            writes.status(store)
+
+    # 4. Cancellation during transient PermissionError stops immediately without burning sleeps.
+    cancelled = {"flag": False}
+    cancel_sleeps = []
+
+    def cancel_on_first_open(self, mode="r", *args, **kwargs):
+        if self == acl_ticket and mode == "r+b":
+            cancelled["flag"] = True
+            raise PermissionError(errno.EACCES, "transient", str(self))
+        return real_open(self, mode, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(_os_compat, "_default_locker", FakeWinLocker())
+        m.setattr(Path, "open", cancel_on_first_open)
+        m.setattr(time, "sleep", cancel_sleeps.append)
+        with pytest.raises(WriteCancelled):
+            with writes.admit(
+                store,
+                writes.WritePolicy(timeout=5.0, cancel=lambda: cancelled["flag"]),
+                operation="cancel-probe",
+            ):
+                pass
+    assert cancel_sleeps == []
+    acl_ticket.unlink(missing_ok=True)
+
+
+def test_multiprocess_rapid_fifo_handoff_with_concurrent_status(tmp_path):
+    store = tmp_path / "store"
+    stop_poller = threading.Event()
+    status_errors = []
+
+    def poll_status():
+        while not stop_poller.is_set():
+            try:
+                writes.status(store)
+            except BaseException as exc:
+                status_errors.append(exc)
+                return
+            time.sleep(0.002)
+
+    poller = threading.Thread(target=poll_status, daemon=True)
+    poller.start()
+    try:
+        for round_idx in range(3):
+            events = mp.get_context("spawn").Queue()
+            with ExitStack() as stack:
+                peers = [
+                    stack.enter_context(_spawn(_admit_worker, store, f"r{round_idx}-w{i}", {"events": events}))
+                    for i in range(4)
+                ]
+                for _, conn in peers:
+                    assert _recv(conn) == "ready"
+                with writes.admit(store, operation=f"blocker-{round_idx}"):
+                    for i, (proc, conn) in enumerate(peers):
+                        conn.send("go")
+                        entries = _wait_for_entries(store, i + 2)
+                        assert entries[-1]["pid"] == proc.pid
+                for proc, conn in peers:
+                    assert _recv(conn)["result"] == "ok"
+                    proc.join(10)
+                    assert proc.exitcode == 0
+            order = [events.get(timeout=5) for _ in range(4)]
+            assert order == [f"r{round_idx}-w{i}" for i in range(4)]
+    finally:
+        stop_poller.set()
+        poller.join(5)
+    assert status_errors == []
+    assert writes.status(store)["entries"] == []
+    assert list((store / "write-queue").glob("*.json")) == []

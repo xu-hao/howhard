@@ -16,20 +16,30 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e '.[test,docs]'
       - run: bash scripts/check
-  windows-locking:
+  windows:
+    name: Windows (3.12)
     runs-on: windows-latest
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -e '.[test]'
+      - name: Install editable package with test and docs extras
+        run: python -m pip install -e '.[test,docs]'
       - name: Verify native Windows imports without fcntl
         run: python -c "import sys; assert sys.platform == 'win32'; import howhard._os_compat, howhard.writes, howhard; assert 'fcntl' not in sys.modules"
-      - name: Run native Windows locking and process-tree tests
-        run: python -m pytest -q tests/test_os_compat_locking.py tests/test_os_compat_process_tree.py
-      - name: Run native Windows state and path tests
-        env:
-          OPENBLAS_NUM_THREADS: '1'
-          OMP_NUM_THREADS: '1'
-        run: python -m pytest -q tests/test_windows_paths_state.py
+      - name: Run native Windows locking, process-tree, and path/state tests
+        run: python -m pytest -q tests/test_os_compat_locking.py tests/test_os_compat_process_tree.py tests/test_windows_paths_state.py
+      - name: Run applicable full test suite on native Windows
+        run: python -m pytest -q -rs
+      - name: Build wheel and source distributions
+        run: python -m build
+      - name: Verify clean installed wheel and isolated E2E CLI workflow
+        run: python scripts/verify-wheel.py
+      - name: Validate plugin manifests, shared skills, and Antigravity payload
+        run: python scripts/check-plugins.py --manifests-only
+      - name: Build Sphinx documentation with warnings as errors
+        run: python -m sphinx -W --keep-going -b html docs docs/_build/html

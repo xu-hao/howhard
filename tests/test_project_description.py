@@ -130,7 +130,7 @@ def test_context_names_the_commits_when_the_readme_changed_after_the_description
     (tmp_path / "README.md").write_text(README + "\nWidget now also exports statements as PDF.\n")
     git(tmp_path, "commit", "-qam", "readme")
     head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD", "HEAD~1"], capture_output=True, text=True,
-                          check=True).stdout.split()
+                          encoding="utf-8", check=True).stdout.split()
     stale = notice()["stale"]
     assert (stale["readme_commit"], stale["description_commit"]) == (head[0], head[1])
     assert head[0][:12] in stale["notice"] and head[1][:12] in stale["notice"]
@@ -215,7 +215,7 @@ def test_derived_description_review_cases(text, expected):
 def captured(tmp_path, files):
     for name, content in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(content)
+        (tmp_path / name).write_text(content, encoding="utf-8")
     return project_description(capture_project(load_config(directory=tmp_path)))
 
 
@@ -412,7 +412,7 @@ def test_retrieved_evidence_shows_the_description_not_the_project_files(ledger):
     assert {"run-9", "run-10"} <= {r["id"] for r in results["evidence.search"]}
     assert results["evidence.read"]["project_context"] == shown(ledger.gadget, GADGET_DESCRIPTION)
     # A file the reader asks to read is shown as it is.
-    assert results["project.read"]["text"] == (ledger.root / "README.md").read_text()
+    assert results["project.read"]["text"] == (ledger.root / "README.md").read_text(encoding="utf-8")
     assert_described(request, engine, ledger)
 
 
@@ -483,7 +483,7 @@ def test_project_read_still_checks_the_snapshot_that_the_reader_is_shown_without
     pending = engine.prepare("Y", TASK, native_candidates=CELLS)
     first = engine.retrieve(pending["request_id"], [QUERIES[1]])
     second = engine.retrieve(first["request_id"], [QUERIES[2]])
-    assert second["request"]["retrieval"][-1]["result"]["text"] == (ledger.root / "README.md").read_text()
+    assert second["request"]["retrieval"][-1]["result"]["text"] == (ledger.root / "README.md").read_text(encoding="utf-8")
     (ledger.root / "README.md").write_text("A different project state after the request")
     with pytest.raises(HowHardError, match="Project changed"):
         engine.retrieve(second["request_id"], [QUERIES[2]])

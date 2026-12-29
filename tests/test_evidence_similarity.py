@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import fcntl
 import json
 import math
 import re
@@ -12,6 +11,7 @@ import pytest
 
 from conftest import OWN_RUNS_ONLY, inventory, row
 from howhard import Engine
+from howhard._os_compat import get_locker
 from howhard.cli import main
 from howhard.context import canonical, digest
 from howhard.decisions import counted_observations, load
@@ -32,13 +32,14 @@ def words(value):
 
 def unlocked(config):
     """Whether another holder could take both of the store's data locks at this moment."""
+    locker = get_locker()
     for path in (config.state_root / "storage.lock", config.path(config.data["journal"]).with_suffix(".lock")):
         with open(path, "a+b") as handle:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locker.lock(handle, exclusive=True, blocking=False)
             except BlockingIOError:
                 return False
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            locker.unlock(handle)
     return True
 
 

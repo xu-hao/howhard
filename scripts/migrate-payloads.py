@@ -10,6 +10,7 @@ import sys
 
 import zstandard as zstd
 
+from howhard._os_compat import is_link_or_junction
 from howhard.config import load_config
 from howhard.payload_store import ID, TABLES, _connect, _insert, _validate_payload, get
 from howhard.state import check
@@ -56,7 +57,7 @@ def _check_claimed(config):
     if not (config.state_root / "store.json").is_file():
         raise HowHardError(f"state: refusing unclaimed store at {config.state_root}")
     for kind in TABLES:
-        if (config.state_root / kind).is_symlink():
+        if is_link_or_junction(config.state_root / kind):
             raise HowHardError(f"{kind}: refusing legacy directory symlink")
 
 
@@ -86,7 +87,7 @@ def migrate_store(config, *, batch_size=64):
                 _check_claimed(config)
                 batch = []
                 for path in chunk:
-                    if path.is_symlink() or not path.is_file():
+                    if is_link_or_junction(path) or not path.is_file():
                         raise HowHardError(f"{kind}: refusing non-regular payload {path}")
                     blob = path.read_bytes()
                     _validate_payload(kind, path.stem, blob)

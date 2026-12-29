@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- **Validate the installed routing and learning workflow on native Windows (#244).**
+  Audit and harden repository scripts, runtime subprocess decoding, and tests for native
+  Windows portability without weakening POSIX checks: `scripts/verify-wheel.py` resolves
+  virtual environment executables portably (`Scripts\python.exe` / `Scripts\howhard.exe`
+  on `win32`; `bin/python` / `bin/howhard` on POSIX), isolates Windows and POSIX user/temp
+  environments (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `PIP_*`, and
+  Hugging Face / FastEmbed model caches across venv creation, wheel installation, and CLI
+  execution while preserving `SYSTEMROOT`/`WINDIR`/`COMSPEC`/`PATHEXT`), inspects raw
+  `ZipInfo.orig_filename` (rejecting backslashes, null bytes, drive-qualified paths,
+  duplicate members, and case-insensitive collisions), handles Windows NTFS mode and
+  exact-byte `CLAUDE.md` plain-file checkouts honestly while keeping POSIX archive
+  enforcement strict, and exercises the complete installed synthetic CLI workflow (import,
+  `paths`, `context`, `retrieve`, `decide`, `observe`, `evidence`, `usage collect`/`attach`,
+  warm routing, `memory learn-context`/`learn`/`list`, `names import`, and `report`).
+  `scripts/check-plugins.py` adds `--manifests-only` portable static validation of manifests,
+  marketplaces, shared skills (with strict YAML frontmatter validation), `AGENTS.snippet.md`,
+  exact-byte `CLAUDE.md`, and the disposable Antigravity payload alongside `shutil.which` +
+  UTF-8 resolution for host-specific `claude`/`agy` CLI checks. `howhard._os_compat.is_link_or_junction`
+  adds a Windows Python 3.11 `os.lstat` reparse-tag fallback alongside Python 3.12+
+  `Path.is_junction`, `scripts/migrate-payloads.py` refuses junctions on both Python 3.11
+  and 3.12+, and `scripts/check-skills.py` verifies installed Claude skill targets/contents
+  inside the disposable project and rejects dangling aliases after removal; `src/howhard/writes.py`
+  serializes Windows ticket teardown (`unlock` -> `close` -> `unlink`) under a bounded
+  `write-queue.lock` guard and tolerates transient Windows `STATUS_DELETE_PENDING`
+  races in `_live()` and `status()` while preserving fail-fast ACL error reporting;
+  `src/howhard/llm.py` uses binary UTF-8
+  pipes in `run_json` so non-UTF-8 locales and invalid byte sequences fail cleanly as
+  `LLMError`; `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
+  place of top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
+  junctions, and honest POSIX-only guards. Expand `.github/workflows/test.yml` to run the
+  full applicable test suite, real native locking/process-tree/path tests, build + clean
+  installed wheel E2E CLI smoke, static plugin validation, and Sphinx `-W` on
+  `windows-latest` while keeping Ubuntu 3.11/3.12 unchanged. Document native Windows
+  PowerShell installation, environment variables, and host-specific check boundaries in
+  `README.md`, `docs/quickstart.md`, `docs/skills.md`, `docs/contributing.md`, and
+  `docs/locking.md`.
 - **Resolve project state, normalize scratch paths, and harden Windows runtime I/O (#243).**
   Extend `src/howhard/_os_compat.py` and `src/howhard/state.py` to normalize Windows drive
   letters, `/` and `\` separators, `%VAR%` environment placeholders (`%LOCALAPPDATA%`,
