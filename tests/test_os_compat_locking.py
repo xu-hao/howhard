@@ -515,7 +515,7 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
 
     # 4. Dependency errors fail immediately (no retry loop), unlike ERROR_LOCK_VIOLATION.
     injected_lock_error["code"] = _os_compat.ERROR_ACCESS_DENIED
-    with pytest.raises(WriteDependencyError, match="Win32 error 5"):
+    with pytest.raises(WriteDependencyError, match=r"(WinError 5|Win32 error 5)"):
         with writes.admit(store, writes.WritePolicy(timeout=5), operation="denied"):
             pass
     injected_lock_error["code"] = None
@@ -523,11 +523,11 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
 
     # 5. UnlockFileEx failure on clean exit surfaces WriteDependencyError; active exception is not masked.
     injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
-    with pytest.raises(WriteDependencyError, match="Win32 error 6"):
+    with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
         with writes.admit(store, operation="bad-guard-unlock"):
             pass
     injected_unlock_error["code"] = None
-    with pytest.raises(WriteDependencyError, match="Win32 error 6"):
+    with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
         with writes.admit(store, operation="bad-ticket-unlock"):
             injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
     injected_unlock_error["code"] = None
