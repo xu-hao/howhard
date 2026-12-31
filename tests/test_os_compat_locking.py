@@ -1,6 +1,6 @@
 """Cross-platform locking tests for the stdlib OS-compatibility seam (#241)."""
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import ctypes
 import errno
 import json
@@ -313,7 +313,7 @@ def test_win32_locker_rejects_invalid_ranges():
         )
 
 
-def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path, monkeypatch):
+def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path, monkeypatch, capsys):
     """Exercise writes.py against an emulated Win32 mandatory byte-range lock table on Linux."""
     from howhard import _os_compat
 
@@ -521,15 +521,16 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
     injected_lock_error["code"] = None
     assert writes.status(store)["entries"] == []
 
-    # 5. UnlockFileEx failure on clean exit surfaces WriteDependencyError; active exception is not masked.
+    # 5. A registration failure aborts admission. A teardown failure preserves the body outcome.
     injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
-    with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
-        with writes.admit(store, operation="bad-guard-unlock"):
-            pass
+    with writes.admit(store, operation="bad-guard-unlock"):
+        pass
     injected_unlock_error["code"] = None
-    with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
-        with writes.admit(store, operation="bad-ticket-unlock"):
-            injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
+    capsys.readouterr()
+    with writes.admit(store, operation="bad-ticket-unlock"):
+        injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
+    notice, = capsys.readouterr().err.splitlines()
+    assert "may wait" in notice
     injected_unlock_error["code"] = None
     with pytest.raises(RuntimeError, match="body boom"):
         with writes.admit(store, operation="masked-check"):
@@ -549,7 +550,8 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
         _os_compat.unlink_if_unlocked(store / "dummy.json", is_win32=True, sleep=lambda _: None)
 
 
-def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monkeypatch):
+@pytest.mark.parametrize("transient_code", [5, 32])
+def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monkeypatch, transient_code):
     from howhard import _os_compat
 
     sleeps = []
@@ -561,7 +563,7 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
         calls.append(len(calls))
         if len(calls) < 3:
             err = PermissionError(errno.EACCES, "busy")
-            err.winerror = _os_compat.ERROR_SHARING_VIOLATION
+            err.winerror = transient_code
             raise err
         self.rename(tmp_path / "removed.json")
 
@@ -582,9 +584,9 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
     # On Windows, after bounded retries it returns False without raising.
     win_sleeps = []
     assert _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=win_sleeps.append) is False
-    assert win_sleeps == list(_os_compat.UNLINK_RETRY_DELAYS)
+    assert win_sleeps == [0.001, 0.002, 0.005, 0.010, 0.020]
 
-    # Permanent ACL denial (ERROR_ACCESS_DENIED = 5) fails immediately without retrying or swallowing.
+    # The same denial on an unlocked ticket defers cleanup to a later writer.
     acl_calls = []
     acl_sleeps = []
 
@@ -595,11 +597,9 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
         raise err
 
     monkeypatch.setattr(Path, "unlink", acl_denied)
-    with pytest.raises(PermissionError) as excinfo:
-        _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=acl_sleeps.append)
-    assert excinfo.value.winerror == _os_compat.ERROR_ACCESS_DENIED
-    assert len(acl_calls) == 1
-    assert acl_sleeps == []
+    assert not _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=acl_sleeps.append)
+    assert len(acl_calls) == len(win_sleeps) + 1
+    assert acl_sleeps == win_sleeps
 
 
 def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monkeypatch):
@@ -782,7 +782,7 @@ def test_store_key_handles_os_stat_permission_error(tmp_path, monkeypatch):
         (False, "unlink"),
     ],
 )
-def test_cleanup_errors_preserve_active_exception_and_wrap_clean_exit(tmp_path, monkeypatch, close_before_unlink, fault):
+def test_cleanup_errors_preserve_body_outcome(tmp_path, monkeypatch, capsys, close_before_unlink, fault):
     from howhard import _os_compat
 
     class FakeLocker:
@@ -843,11 +843,15 @@ def test_cleanup_errors_preserve_active_exception_and_wrap_clean_exit(tmp_path, 
             arm["on"] = True
             raise RuntimeError("body boom")
 
-    # Clean exit with cleanup failure must raise WriteDependencyError (never raw OSError).
+    capsys.readouterr()
     arm["on"] = False
-    with pytest.raises(WriteDependencyError, match=f"{fault} boom"):
+    with nullcontext() if close_before_unlink else pytest.raises(WriteDependencyError, match=f"{fault} boom"):
         with writes.admit(store, operation="wrap-clean"):
             arm["on"] = True
+    if close_before_unlink:
+        notice, = capsys.readouterr().err.splitlines()
+        assert f"{fault} boom" in notice
+        assert "may wait" in notice
 
 
 def test_multiprocess_shared_and_exclusive_file_locks(tmp_path):
@@ -1361,3 +1365,152 @@ def test_multiprocess_rapid_fifo_handoff_with_concurrent_status(tmp_path):
     assert status_errors == []
     assert writes.status(store)["entries"] == []
     assert list((store / "write-queue").glob("*.json")) == []
+
+
+@pytest.mark.parametrize("code", [5, 32])
+def test_atomic_write_retries_transient_replace(tmp_path, monkeypatch, code):
+    from howhard import files
+
+    path = tmp_path / "state.json"
+    path.write_bytes(b"old")
+    real_replace = os.replace
+    attempts = []
+
+    def replace(source, target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            error = PermissionError("temporarily pinned")
+            error.winerror = code
+            raise error
+        return real_replace(source, target)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "replace", replace)
+    files.atomic_write(path, b"committed")
+    assert path.read_bytes() == b"committed"
+    assert len(attempts) == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows delete sharing")
+def test_open_windows_handles_during_publication_and_queue_cleanup(tmp_path):
+    from threading import Timer
+    from howhard.files import atomic_write
+
+    path = tmp_path / "published"
+    path.write_bytes(b"old")
+    with path.open("rb") as reader:
+        release = Timer(0.15, reader.close)
+        release.start()
+        try:
+            atomic_write(path, b"new")
+        finally:
+            release.join()
+    assert path.read_bytes() == b"new"
+    with path.open("rb"), pytest.raises(PermissionError) as refused:
+        atomic_write(path, b"refused")
+    assert refused.value.winerror in (5, 32)
+    assert path.read_bytes() == b"new"
+
+    with ExitStack() as handles:
+        with writes.admit(tmp_path, operation="commit with reader"):
+            ticket, = (tmp_path / "write-queue").glob("*.json")
+            handles.enter_context(ticket.open("rb"))
+        assert ticket.exists()
+    with writes.admit(tmp_path, operation="reap dead ticket"):
+        assert not ticket.exists()
+
+
+def test_failed_publication_preserves_error_when_temp_cleanup_is_refused(tmp_path, monkeypatch):
+    from howhard.files import atomic_write
+
+    path = tmp_path / "published"
+    path.write_bytes(b"old")
+    original = PermissionError("destination refused replacement")
+    original.winerror = 5
+    cleanup_calls = []
+
+    def refuse_replace(source, target):
+        raise original
+
+    def refuse_cleanup(name):
+        cleanup_calls.append(Path(name))
+        error = PermissionError("temporary file pinned")
+        error.winerror = 32
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(time, "sleep", lambda _: None)
+        patch.setattr(os, "replace", refuse_replace)
+        patch.setattr(os, "unlink", refuse_cleanup)
+        with pytest.raises(PermissionError) as refused:
+            atomic_write(path, b"new")
+    assert refused.value is original
+    assert len(cleanup_calls) == 1
+    assert path.read_bytes() == b"old"
+    cleanup_calls[0].unlink()
+
+
+def test_status_preserves_first_ticket_refusal(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    queue = tmp_path / "write-queue"
+    queue.mkdir()
+    (queue / "ticket.json").write_text("{}")
+    errors = []
+
+    def refuse_open(*args, **kwargs):
+        error = PermissionError("reader refused")
+        error.winerror = 32 if errors else 5
+        errors.append(error)
+        raise error
+
+    monkeypatch.setattr(_os_compat, "_default_locker", SimpleNamespace(close_before_unlink=lambda: True))
+    monkeypatch.setattr(Path, "open", refuse_open)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    with pytest.raises(WriteDependencyError) as refused:
+        writes.status(tmp_path)
+    assert len(errors) > 1
+    assert refused.value.__cause__ is errors[0]
+
+
+def test_interrupt_during_ticket_unlock_reaches_caller_after_removal(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    def unlock(handle):
+        if Path(handle.name).parent.name == "write-queue":
+            raise KeyboardInterrupt("ticket unlock")
+
+    locker = SimpleNamespace(lock=lambda *args, **kwargs: None, unlock=unlock, close_before_unlink=lambda: True)
+    monkeypatch.setattr(_os_compat, "_default_locker", locker)
+    with pytest.raises(KeyboardInterrupt, match="ticket unlock"):
+        with writes.admit(tmp_path) as turn:
+            ticket = tmp_path / "write-queue" / f"{turn.ticket}.json"
+            assert ticket.is_file()
+    assert not ticket.exists()
+
+
+def test_observe_survives_windows_journal_unlock_after_append(project, monkeypatch):
+    from howhard import Engine, _os_compat
+
+    config = project()
+    writer = Engine(config)
+    peer = Engine(config)
+    journal = config.journal_path
+    locker = _os_compat.make_locker()
+    unlock = locker.unlock
+    refused = []
+
+    def fail_once_after_append(handle):
+        if not refused and Path(handle.name) == journal.with_suffix(".lock") and journal.exists() and journal.stat().st_size:
+            refused.append(handle)
+            raise OSError("journal unlock after append")
+        unlock(handle)
+
+    monkeypatch.setattr(locker, "unlock", fail_once_after_append)
+    monkeypatch.setattr(locker, "close_before_unlink", lambda: True)
+    monkeypatch.setattr(_os_compat, "_default_locker", locker)
+    first = writer.observe("X", "claude-opus-5-5", "high", "clean", id="first")
+    assert len(refused) == 1 and refused[0].closed
+    second = peer.observe("X", "claude-opus-5-5", "high", "clean", id="second")
+    assert [json.loads(line) for line in journal.read_bytes().splitlines()] == [first, second]

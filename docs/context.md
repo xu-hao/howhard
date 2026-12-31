@@ -16,9 +16,9 @@ each `pick` and `summary`, including repeated calls on the same `Engine`. Git-ba
 scans respect tracked files and untracked files allowed by Git's ignore rules. Other
 directories use a bounded filesystem scan. Generated state such as `.howhard`, virtual
 environments, dependency trees, symlinks, Windows directory junctions, and build output
-is excluded. Captured README, manifest, source-head, `.howhard-description`, and
+is excluded. On Windows, captured README, manifest, source-head, `.howhard-description`, and
 `project.read` text normalize Windows CRLF (`\r\n`) line endings to `\n` and strip an
-optional leading UTF-8 BOM from `.howhard-description`.
+optional leading UTF-8 BOM from `.howhard-description`. POSIX retains the original line endings in captured and retrieved text and the original UTF-8 decoding of the description file.
 
 The snapshot records parameters, bounded project text, the current Git revision when
 available, a fingerprint, whether the file limit was reached and, when the project has one,
@@ -129,7 +129,7 @@ engine.observe_decision(choice["decision_id"], "clean", tokens=12000, seconds=45
 `--text-file PATH` reads a task description as UTF-8 (accepting an optional UTF-8 BOM and
 CRLF newlines). Prototype synthesis (`prototypes.canonical_task_text`) strips one-off
 worker wrappers, issue numbers, commit hashes, POSIX `/var/tmp/...` and `/tmp/...` scratch
-paths, and Windows temporary paths (`%TEMP%`, `%TMP%`, `$env:TEMP`, `%LOCALAPPDATA%\Temp`,
+paths (including the suffix of `./tmp/index.md` on POSIX), and on Windows, temporary paths (`%TEMP%`, `%TMP%`, `$env:TEMP`, `%LOCALAPPDATA%\Temp`,
 `C:\Users\<user>\AppData\Local\Temp\...`, `C:\Windows\Temp\...`, `C:\Temp\...`, configured
 Windows `TEMP`/`TMP` roots, mixed `/` and `\` separators, drive-letter casing, Unicode,
 quoted scratch paths with spaces, and `\\?\` extended-length prefixes) while keeping

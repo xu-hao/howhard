@@ -124,7 +124,12 @@ def file_lock(path, wait, *, shared=False):
                 pass
             raise
         else:
-            locker.unlock(handle)
+            try:
+                locker.unlock(handle)
+            except OSError:
+                # Windows releases this lock when the enclosing with-block closes the handle.
+                if not locker.close_before_unlink():
+                    raise
 
 
 _WIN32_DELETE_PENDING_RETRY_DELAYS = (0.001, 0.002, 0.005, 0.010, 0.020, 0.050, 0.100)
@@ -142,12 +147,17 @@ def _retry_win32_ticket_io(action, locker, *, wait=None):
     """Run ticket open/read, tolerating Windows transient delete-pending/sharing races."""
     if not locker.close_before_unlink():
         return action()
+    first_error = None
     for delay in (*_WIN32_DELETE_PENDING_RETRY_DELAYS, None):
         try:
             return action()
         except PermissionError as exc:
-            if not _is_win32_transient_access_error(exc) or delay is None:
+            if not _is_win32_transient_access_error(exc):
                 raise
+            if first_error is None:
+                first_error = exc
+            if delay is None:
+                raise first_error
             if wait is not None:
                 wait.check()
                 delay = min(delay, max(0, wait.deadline - time.monotonic()))
@@ -158,11 +168,19 @@ def _retry_win32_ticket_io(action, locker, *, wait=None):
 
 
 @contextmanager
-def _cleanup_queue_lock(path, locker, *, timeout=1.0, max_attempts=80):
+def _collect_cleanup_error(errors):
+    """Keep teardown running and decide what to propagate after the last release."""
+    try:
+        yield
+    except BaseException as exc:
+        errors.append(exc)
+
+
+@contextmanager
+def _cleanup_queue_lock(path, locker, errors, *, timeout=1.0, max_attempts=80):
     """Serialize Windows ticket teardown against waiting peers without hanging or skipping teardown."""
     handle = None
     locked = False
-    interrupted = None
     try:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,25 +199,19 @@ def _cleanup_queue_lock(path, locker, *, timeout=1.0, max_attempts=80):
         except OSError:
             pass
         except BaseException as exc:
-            interrupted = exc
+            errors.append(exc)
         if not locked and handle is not None:
-            try:
+            with _collect_cleanup_error(errors):
                 handle.close()
-            except OSError:
-                pass
             handle = None
-        yield locked, interrupted
+        yield
     finally:
         if locked and handle is not None:
-            try:
+            with _collect_cleanup_error(errors):
                 locker.unlock(handle)
-            except OSError:
-                pass
         if handle is not None:
-            try:
+            with _collect_cleanup_error(errors):
                 handle.close()
-            except OSError:
-                pass
 
 
 def _live(path, locker=None, *, wait=None):
@@ -309,29 +321,35 @@ def admit(root, policy=None, *, operation="write"):
         failed = True
         raise
     finally:
-        cleanup_error = None
-        cleanup_interrupt = None
         if token is not None:
             _held.reset(token)
         if locker.close_before_unlink():
+            errors = []
             if handle is not None or ticket is not None:
-                with _cleanup_queue_lock(root / "write-queue.lock", locker) as (_, cleanup_interrupt):
+                with _cleanup_queue_lock(root / "write-queue.lock", locker, errors):
                     if ticket_locked and handle is not None:
-                        try:
+                        with _collect_cleanup_error(errors):
                             locker.unlock(handle)
-                        except OSError as exc:
-                            cleanup_error = cleanup_error or exc
                     if handle is not None:
-                        try:
+                        with _collect_cleanup_error(errors):
                             handle.close()
-                        except OSError as exc:
-                            cleanup_error = cleanup_error or exc
                     if ticket is not None:
-                        try:
+                        with _collect_cleanup_error(errors):
                             _os_compat.unlink_if_unlocked(ticket, is_win32=True)
-                        except OSError as exc:
-                            cleanup_error = cleanup_error or exc
+            release_error = next((exc for exc in errors if isinstance(exc, Exception)), None)
+            if release_error is not None:
+                with _collect_cleanup_error(errors):
+                    detail = " ".join(str(release_error).splitlines())
+                    _os_compat.emit_line(
+                        f"howhard: ticket {wait.ticket} cleanup: {detail}; other writers may wait until process exit",
+                        sys.stderr,
+                    )
+            if not failed:
+                for exc in errors:
+                    if not isinstance(exc, Exception):
+                        raise exc
         else:
+            cleanup_error = None
             if ticket is not None:
                 try:
                     ticket.unlink(missing_ok=True)
@@ -342,8 +360,5 @@ def admit(root, policy=None, *, operation="write"):
                     handle.close()
                 except OSError as exc:
                     cleanup_error = cleanup_error or exc
-        if not failed:
-            if cleanup_interrupt is not None:
-                raise cleanup_interrupt
-            if cleanup_error is not None:
+            if not failed and cleanup_error is not None:
                 raise WriteDependencyError(root, operation, str(cleanup_error), wait.ticket) from cleanup_error

@@ -121,23 +121,26 @@ def canonical_task_text(task_type, raw_text, *, is_win32=None, environ=None):
         value,
         flags=re.I,
     )
-    win_roots = _win_scratch_root_pattern(is_win32=is_win32, environ=environ)
-    for quote in ('"', "'", "`"):
-        q_esc = re.escape(quote)
+    if _os_compat.is_win32_platform(is_win32):
+        win_roots = _win_scratch_root_pattern(is_win32=is_win32, environ=environ)
+        for quote in ('"', "'", "`"):
+            q_esc = re.escape(quote)
+            value = re.sub(
+                rf"{q_esc}(?:file:///?)?{win_roots}(?:[\\/][^{q_esc}\r\n]*)?{q_esc}",
+                quote + quote,
+                value,
+                flags=re.I,
+            )
         value = re.sub(
-            rf"{q_esc}(?:file:///?)?{win_roots}(?:[\\/][^{q_esc}\r\n]*)?{q_esc}",
-            quote + quote,
+            rf"(?<![A-Za-z0-9_.\-/\\])(?:file:///?)?{win_roots}"
+            rf"(?:[\\/][^\s\"'`,;)\]]*|(?=$|[\s\"'`,;)\]:!?]|\.(?=$|[\s\"'`,;)\].!?])))",
+            "",
             value,
             flags=re.I,
         )
-    value = re.sub(
-        rf"(?<![A-Za-z0-9_.\-/\\])(?:file:///?)?{win_roots}"
-        rf"(?:[\\/][^\s\"'`,;)\]]*|(?=$|[\s\"'`,;)\]:!?]|\.(?=$|[\s\"'`,;)\].!?])))",
-        "",
-        value,
-        flags=re.I,
-    )
-    value = re.sub(r"(?<![A-Za-z0-9_.\-/\\])(?:file://)?(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
+        value = re.sub(r"(?<![A-Za-z0-9_.\-/\\])(?:file://)?(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
+    else:
+        value = re.sub(r"(?:/var/tmp|/tmp)/[^\s\"'`,;)\]]+", "", value)
     value = re.sub(r"(?<!\w)#\d+\b", "", value)
     value = re.sub(
         r"\b(?=[0-9a-f]{7,64}\b)(?:[0-9a-f]*\d[0-9a-f]*|[0-9a-f]{16,64})\b",

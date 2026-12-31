@@ -124,7 +124,7 @@ def capture_project(config, overrides=None, *, required_path=None):
     root = _os_compat.resolve_path(config.project_root, is_win32=win32)
     state_root = _os_compat.resolve_path(config.state_root, is_win32=win32)
     excluded = {_os_compat.resolve_path(config.path(s["path"]), is_win32=win32) for s in config.data["logs"]}
-    excluded.add(_os_compat.resolve_path(config.path(config.data["journal"]), is_win32=win32))
+    excluded.add(_os_compat.resolve_path(config.journal_path, is_win32=win32))
     listing = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
     included = {os.fsdecode(p) for p in listing.split(b"\0") if p} if listing is not None else None
     def candidates():
@@ -197,7 +197,9 @@ def capture_project(config, overrides=None, *, required_path=None):
             try:
                 content = path.open("rb")
                 with content:
-                    descriptor = content.read(SETTINGS["text_limit"]).decode("utf-8", errors="replace").replace("\r\n", "\n")
+                    descriptor = content.read(SETTINGS["text_limit"]).decode("utf-8", errors="replace")
+                if win32:
+                    descriptor = descriptor.replace("\r\n", "\n")
                 descriptors.append((relative.as_posix(), descriptor))
                 if name == "pyproject.toml":
                     params["has_typing"] |= "[tool.mypy" in descriptor or "[tool.pyright" in descriptor
@@ -228,7 +230,8 @@ def capture_project(config, overrides=None, *, required_path=None):
     for _, path in sorted(sources)[:SETTINGS["source_files"]]:
         try:
             with path.open("rb") as handle:
-                snippets.append(handle.read(SETTINGS["source_chars"]).decode("utf-8", errors="replace").replace("\r\n", "\n"))
+                snippet = handle.read(SETTINGS["source_chars"]).decode("utf-8", errors="replace")
+                snippets.append(snippet.replace("\r\n", "\n") if win32 else snippet)
         except OSError:
             continue
     budget = SETTINGS["text_limit"] // 2
@@ -250,7 +253,11 @@ def capture_project(config, overrides=None, *, required_path=None):
     description = next((path for relative, path in paths if relative == Path(DESCRIPTION_FILE)), None)
     if description is not None:
         try:
-            written = description.read_bytes()[:SETTINGS["text_limit"]].decode("utf-8-sig", errors="replace").replace("\r\n", "\n").strip()
+            written = description.read_bytes()[:SETTINGS["text_limit"]].decode(
+                "utf-8-sig" if win32 else "utf-8", errors="replace"
+            ).strip()
+            if win32:
+                written = written.replace("\r\n", "\n")
         except OSError:
             written = ""
         if written:
@@ -296,8 +303,7 @@ def _documents(text):
     if not text.startswith(FILE_MARK):
         return None
     documents, path, lines = [], None, []
-    for raw_line in text.split("\n"):
-        line = raw_line.rstrip("\r")
+    for line in text.split("\n"):
         if line.startswith(FILE_MARK):
             if path is not None:
                 documents.append((path, "\n".join(lines), line != FILE_MARK + "…"))
@@ -305,7 +311,7 @@ def _documents(text):
             if path in ("", "…"):
                 return documents
         else:
-            lines.append(line)
+            lines.append(line.removesuffix("\r") if _os_compat.is_win32_platform() else line)
     if path is not None:
         documents.append((path, "\n".join(lines), False))
     return documents
