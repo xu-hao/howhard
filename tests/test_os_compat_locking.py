@@ -521,7 +521,7 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
     injected_lock_error["code"] = None
     assert writes.status(store)["entries"] == []
 
-    # 5. A registration failure aborts admission. A teardown failure preserves the body outcome.
+    # 5. An unlock failure on the registration guard or the ticket preserves the body outcome.
     injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
     with writes.admit(store, operation="bad-guard-unlock"):
         pass

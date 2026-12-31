@@ -8,9 +8,22 @@ machine. If Windows denies Job Object assignment, a timeout stops only the direc
 A provider that stops reading a large input on Windows can delay the timeout.
 
 On Linux, 7.3.3 and 7.4.0 can read and write the same store concurrently without
-migration. Requests, receipts and inference caches remain compatible. Each version may
-rebuild the facts it caches from receipts. For a custom store, pass the same
-`--state-dir` to both versions because 7.3.3 ignores the new `HOWHARD_STATE_DIR` variable.
+migration, and requests, receipts and inference caches remain compatible. On Linux and
+macOS, both versions match the same task text against stored forecasts and compute the
+same project fingerprint from the same files. CRLF line endings in project files are left
+alone, exactly as in 7.3.3; only Windows converts them to LF. When you upgrade or use both
+versions, note the following:
+
+- 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (about 8 seconds
+  for 3,000 receipts in an earlier measurement).
+- On all platforms, a leading UTF-8 byte order mark is now dropped from configuration
+  files, `--text-file` inputs and the `--body-file` of `memory add`, `edit` and `merge`.
+  7.3.3 refused such a configuration file and kept the mark in the other two. Only Windows
+  drops it from `.howhard-description`.
+- On Linux and macOS, a checkout whose directory name ends in whitespace is now read from
+  the right directory. Prepare a new request after upgrading it.
+- For a custom store, pass the same `--state-dir` to both versions, because 7.3.3 ignores
+  the new `HOWHARD_STATE_DIR` variable.
 
 - **Validate the installed routing and learning workflow on native Windows (#244).**
   Audit and harden repository scripts, runtime subprocess decoding, and tests for native
@@ -95,10 +108,9 @@ rebuild the facts it caches from receipts. For a custom store, pass the same
   fast on `ERROR_ACCESS_DENIED` `5`), identifies stores for reentrancy by `(st_dev, st_ino)`
   with Win32 extended-length prefix normalization, preserves active exceptions across cleanup
   (wrapping clean-exit cleanup errors in `WriteDependencyError`), and preserves FIFO admission,
-  bounded waiting, cancellation, reentrancy, and crash release. Add a focused
-  `windows-latest` locking job to `.github/workflows/test.yml` and document the design and
-  limits in `docs/locking.md`. Full native Windows support for subprocess teardown and path
-  normalization remains tracked separately under epic #240.
+  bounded waiting, cancellation, reentrancy, and crash release. Run locking tests on
+  `windows-latest` in `.github/workflows/test.yml` and document the design and limits in
+  `docs/locking.md`.
 - Bump the package, native plugin manifests, and quickstart installation pointers to `7.4.0` (#249).
 
 ## 7.3.3 — 2026-12-23

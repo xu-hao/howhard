@@ -20,11 +20,14 @@ howhard --version
 Windows (PowerShell):
 
 ```powershell
-py -3.11 -m venv .venv-howhard
+py -3 -m venv .venv-howhard
 .\.venv-howhard\Scripts\Activate.ps1
 python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.4.0"
 howhard --version
 ```
+
+`py -3` runs the newest Python 3 that the launcher finds, and it must be 3.11 or later.
+`py --list` shows the installed versions; `py -3.12`, for example, picks one.
 
 On both platforms, `howhard --version` should print `howhard 7.4.0`. This is the first
 release with native Windows support. If you're upgrading, check the
