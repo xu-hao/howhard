@@ -196,6 +196,64 @@ def test_cli_refuses_a_damaged_reference_by_name(tmp_path, scenario, kind, damag
         assert error["version"] == 1
 
 
+@pytest.mark.parametrize("command, damage", [
+    ("retrieve", "invalid-outcome"), ("decide", "missing-original"),
+])
+def test_cli_names_captured_run_when_log_validation_fails(tmp_path, scenario, command, damage):
+    from conftest import fixture_filter
+
+    run, prepare, _ = scenario
+    observe(run, "synthetic-run")
+    if damage == "missing-original":
+        observe(run, "synthetic-amendment", amends="synthetic-run")
+    pending = prepare()
+    log = tmp_path / ".howhard" / "pending.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    if damage == "invalid-outcome":
+        rows[0]["outcome"] = "invalid-outcome"
+    else:
+        rows.pop(0)
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    response = ([{"tool": "evidence.read", "id": "synthetic-run"}] if command == "retrieve"
+                else fixture_filter(pending["baseline_request"]))
+    error = run(command, pending["request_id"], "--file", write_json(tmp_path / "input.json", response), expected=2)
+    assert isinstance(error, dict), error
+    details = error["error"]
+    assert details["code"] == "frozen_reference"
+    assert (details["kind"], details["id"]) == ("run", "synthetic-run")
+    assert details["problem"] == ("changed" if damage == "invalid-outcome" else "missing")
+
+
+def test_cli_keeps_ordinary_validation_for_an_invalid_unreferenced_run(tmp_path, scenario):
+    run, prepare, _ = scenario
+    observe(run, "captured")
+    pending = prepare()
+    observe(run, "unrelated")
+    log = tmp_path / ".howhard" / "pending.jsonl"
+    rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+    rows[1]["outcome"] = "invalid-outcome"
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    queries = write_json(tmp_path / "queries.json", [{"tool": "evidence.read", "id": "captured"}])
+    error = run("retrieve", pending["request_id"], "--file", queries, expected=2)
+    assert isinstance(error, str) and "line 2.outcome: unknown outcome" in error
+
+
+def test_cli_names_an_unreadable_captured_memory_version(tmp_path, scenario):
+    run, prepare, _ = scenario
+    memory = run("memory", "add", "--title", "Unrelated", "--body", "Original audit text")
+    pending = prepare()
+    with sqlite3.connect(tmp_path / ".howhard" / "memory.sqlite3") as db:
+        db.execute("UPDATE versions SET evidence = '{' WHERE id = ?", (memory["id"],))
+    queries = write_json(tmp_path / "queries.json", [{"tool": "memory.read", "id": memory["id"]}])
+    error = run("retrieve", pending["request_id"], "--file", queries, expected=2)
+    assert isinstance(error, dict), error
+    details = error["error"]
+    assert details["code"] == "frozen_reference"
+    assert (details["kind"], details["id"], details["version"], details["problem"]) == (
+        "memory", memory["id"], 1, "unreadable")
+
+
 def test_cleanup_preserves_live_requests_receipts_and_exact_byte_variants(tmp_path, scenario, monkeypatch, capsys):
     from howhard.context import canonical, digest
     from howhard.decisions import load

@@ -69,7 +69,7 @@ def frozen_request(bundle):
 
 class Engine:
     def __init__(self, config=None, *, directory=None, state_directory=None, journal_path=None, llm=None, retrieval=None,
-                 write_timeout=30.0, write_cancel=None):
+                 write_timeout=30.0, write_cancel=None, _request_id=None):
         if llm is not None and not callable(getattr(llm, "complete", None)):
             raise LLMError("llm: expected an adapter with complete(request)")
         self.config = config if isinstance(config, Config) else load_config(config, directory=directory, state_directory=state_directory)
@@ -103,7 +103,16 @@ class Engine:
         from .receipt_facts import state as receipt_facts
         self.receipt_facts = receipt_facts()
         self.receipt_formats = {}  # The format label each receipt records, for the refinement's count.
-        self.refresh()
+        try:
+            self.refresh()
+        except storage.RunLogError as exc:
+            if _request_id is not None:
+                try:
+                    bundle = self._read_request(_request_id)
+                except HowHardError:
+                    raise exc from None
+                self._name_log_failure(bundle, exc)
+            raise
         from .retrieval import RetrievalPipeline
         self.retrieval = retrieval if retrieval is not None else RetrievalPipeline.from_config(self.config)
         self.memory = MemoryStore(self.config, evidence=lambda: {r["id"] for r in self.raw_rows}, retrieval=self.retrieval)
@@ -374,7 +383,7 @@ class Engine:
                 "capability": bundle["capability"], "request": semantic.visible_request(bundle["payload"]),
                 "baseline_request": semantic.baseline_request(bundle["payload"])}
 
-    def _load_request(self, request_id):
+    def _read_request(self, request_id):
         import json
         import re
         from .state import check
@@ -388,9 +397,10 @@ class Engine:
             raise HowHardError("request_id: unavailable or invalid agent request")
         try:
             bundle = json.loads(blob)
+            actual_id = digest(bundle)
         except (ValueError, UnicodeError) as exc:
             raise HowHardError("request_id: unavailable or invalid agent request") from exc
-        if (not isinstance(bundle, dict) or digest(bundle) != request_id
+        if (not isinstance(bundle, dict) or actual_id != request_id
                 or bundle.get("format") not in (REQUEST_FORMAT, LEGACY_REQUEST_FORMAT)):
             raise HowHardError("request_id: request integrity or format mismatch; run `howhard context` again")
         frozen_request(bundle)
@@ -398,9 +408,29 @@ class Engine:
             raise HowHardError("request_id: belongs to another worktree; prepare in the current project")
         from .native import host_name
         host_name(bundle["host"])
+        return bundle
+
+    @staticmethod
+    def _name_log_failure(bundle, error):
+        from .request_state import referenced_log_error
+
+        if bundle["format"] == REQUEST_FORMAT:
+            named = referenced_log_error(bundle, error)
+            if named is not None:
+                raise named from error
+
+    def _refresh_request(self, bundle):
+        try:
+            self.refresh()
+        except storage.RunLogError as exc:
+            self._name_log_failure(bundle, exc)
+            raise
+
+    def _load_request(self, request_id):
+        bundle = self._read_request(request_id)
         with storage.reading(self.config):
             from .request_state import configuration, restore
-            self.refresh()
+            self._refresh_request(bundle)
             if bundle["format"] == REQUEST_FORMAT:
                 # A changed configuration can affect reconstruction itself. Report it before
                 # using that configuration to verify the frozen data.
@@ -413,7 +443,7 @@ class Engine:
     def _check_request(self, bundle, *, refresh=True, request_id=None):
         from .request_state import changes, StaleRequest
         if refresh:
-            self.refresh()
+            self._refresh_request(bundle)
         changed = changes(self, bundle)
         if changed:
             raise StaleRequest(changed, bundle, request_id)

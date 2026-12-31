@@ -135,7 +135,9 @@ A published {ref}`refinement <refined-constants>` that moves a constant changes 
 configuration digest, so a request prepared before it is refused as stale.
 
 When a referenced run or memory version is missing or changed on disk, replay fails
-with its ID and the memory version where applicable. The CLI returns
+with its ID and the memory version where applicable. This includes a captured run
+that fails log validation and a missing captured original with a surviving amendment.
+The CLI returns
 `code: "frozen_reference"` under `error` on stderr with `--json`, and the Python API
 raises `FrozenReferenceError`. Recovery requires the original data or a newly prepared
 request. See the [frozen history report](frozen-history.md) for the integrity checks.

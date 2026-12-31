@@ -248,7 +248,8 @@ def main(argv=None):
             from .native import host_name, resolve
             route_options["host"] = host_name(args.host)
             native_candidates = resolve(config, read_json(args.candidates) if args.candidates is not None else None, args.inventory)
-        engine = Engine(config, journal_path=args.journal, write_timeout=args.write_timeout)
+        engine = Engine(config, journal_path=args.journal, write_timeout=args.write_timeout,
+                        _request_id=getattr(args, "request_id", None))
         context_options = {}
         if args.command in ("pick", "summary", "observe", "context"):
             if args.text_file is not None:

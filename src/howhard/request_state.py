@@ -130,6 +130,28 @@ def references(bundle):
     }
 
 
+def referenced_log_error(bundle, error):
+    """Name the captured value responsible for a failure before log parsing completed."""
+    state = bundle["read_state"]
+    rows = state.get("raw_rows") if isinstance(state, dict) else None
+    if not isinstance(rows, list):
+        return None
+    identifier = error.row["id"]
+    for row in rows:
+        if isinstance(row, dict) and row.get("id") == identifier:
+            expected = row["digest"] if "digest" in row else digest(row)
+            try:
+                actual = digest(error.row)
+            except (TypeError, ValueError):
+                actual = None  # Invalid JSON values such as NaN cannot match a frozen digest.
+            if actual != expected:
+                return FrozenReferenceError("run", identifier, "changed")
+            break
+    if error.missing is not None and any(isinstance(row, dict) and row.get("id") == error.missing for row in rows):
+        return FrozenReferenceError("run", error.missing, "missing")
+    return None
+
+
 def restore(engine, bundle):
     """Verify the ordered references against a fresh, consistent store read."""
     from .semantic import execution_memory
