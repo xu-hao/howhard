@@ -97,7 +97,7 @@ Cold-start stateless LLM calls evaluate capability at most once per unseen
 `(prototype, model, effort, host)`, against the prototype's synthesized
 `(representative_task, representative_context)` (`canonical_task_text` strips worker
 preambles, issue references, commit hashes, POSIX `/var/tmp` and `/tmp` scratch paths, and
-Windows `%TEMP%` / `AppData\Local\Temp` / `Windows\Temp` / drive `Temp` scratch paths
+on Windows, `%TEMP%` / `AppData\Local\Temp` / `Windows\Temp` / drive `Temp` scratch paths
 across separators, case, Unicode, spaces, and `\\?\` extended prefixes while preserving
 ordinary paths), materializing priors, stored forecasts
 and empirical cell statistics in `payloads.sqlite3`. Stage 1 priors are shared by all
@@ -1475,6 +1475,8 @@ on POSIX; `state.scratch_roots()` returns the active Windows temporary roots and
 `(/var/tmp, /tmp)` on POSIX; existing per-directory case-sensitive NTFS paths are
 distinguished via `os.path.samefile`, while non-existent Windows paths compare
 case-insensitively); POSIX paths preserve literal `%` characters unchanged.
+Windows expands environment placeholders in configured paths and state-directory overrides.
+Project roots, discovered file names and `project.read` paths are literal.
 Fresh zero-config Git worktrees share `howhard` below the repository's
 common Git directory, with current context from the current checkout. Checkout-local
 `.howhard` directories do not override this shared default and are left untouched.

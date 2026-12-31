@@ -38,16 +38,24 @@
   PowerShell installation, environment variables, and host-specific check boundaries in
   `README.md`, `docs/quickstart.md`, `docs/skills.md`, `docs/contributing.md`, and
   `docs/locking.md`.
+- **Retry Windows state publication and removal (#254).** Temporary access and sharing
+  refusals receive up to one second of retry delays for replacement and 38 ms for queue
+  ticket removal. A pinned, unlocked queue ticket
+  can be reaped later after its writer commits.
 - **Resolve project state, normalize scratch paths, and harden Windows runtime I/O (#243).**
   Extend `src/howhard/_os_compat.py` and `src/howhard/state.py` to normalize Windows drive
   letters, `/` and `\` separators, `%VAR%` environment placeholders (`%LOCALAPPDATA%`,
   `%TEMP%`, `%USERPROFILE%`), `\\?\` extended-length prefixes, UTF-8 Git common-directory
   discovery, `HOWHARD_STATE_DIR` overrides, `state.user_state_root()` /
   `state.scratch_roots()`, and directory-junction capture/retrieval exclusion while keeping
-  POSIX roots unchanged. Update `prototypes.canonical_task_text` to strip Windows temporary
+  ordinary POSIX roots unchanged. Update `prototypes.canonical_task_text` to strip Windows temporary
   and scratch paths (including spaces, Unicode, 8.3/long `%TEMP%` roots, and `\\?\` prefixes)
-  alongside POSIX `/var/tmp` and `/tmp` while preserving ordinary project and application
-  paths. Guard `writes._store_key()` against `os.path.realpath` `OSError` and wrap pre-lock
+  alongside `/var/tmp` and `/tmp` on Windows. POSIX retains its previous scratch matching
+  and preserves the original project text, fingerprint and replay inputs. POSIX checkouts
+  whose names end in whitespace (including space, tab and nonbreaking space) now use their correct root. Prepare a new request after
+  upgrading such a checkout. Windows expands configured paths at intake and treats
+  discovered names, project roots and retrieval paths literally. Guard `writes._store_key()`
+  against `os.path.realpath` `OSError` and wrap pre-lock
   `Path.resolve()`, `current()`, and `Path.exists()` `OSError` failures across
   `writes.admit()`, `writes.status()`, `storage.reading()`, `storage.locked()`, and
   `state.check()` in `WriteDependencyError`. Harden Windows runtime I/O for missing

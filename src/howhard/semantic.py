@@ -219,11 +219,12 @@ def tool(engine, request, *, allow_project=True, project_snapshot=None):
                 data = handle.read(32770)
         except OSError as exc:
             raise HowHardError(f"retrieval.path: {exc}") from exc
-        raw_slice = data[:32769] if data[32767:32769] == b"\r\n" else data[:32768]
+        raw_slice = data[:32769] if win32 and data[32767:32769] == b"\r\n" else data[:32768]
+        content = raw_slice.decode("utf-8", errors="replace")
         out_path = PureWindowsPath(raw_rel).as_posix() if win32 else relative.as_posix()
         return {
             "path": out_path,
-            "text": raw_slice.decode("utf-8", errors="replace").replace("\r\n", "\n"),
+            "text": content.replace("\r\n", "\n") if win32 else content,
             "truncated": len(data) > len(raw_slice),
         }
     raise HowHardError(f"LLM retrieval: unknown or unavailable tool {name!r}")

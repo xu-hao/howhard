@@ -109,7 +109,7 @@ def _git(directory, *args):
     ],
 )
 def test_canonical_task_text_strips_windows_and_posix_scratch_paths(raw_prompt, expected_fragment):
-    normalized = canonical_task_text("task", raw_prompt)
+    normalized = canonical_task_text("task", raw_prompt, is_win32=True)
     assert normalized == expected_fragment
 
 
@@ -148,11 +148,15 @@ def test_canonical_task_text_strips_configured_win32_temp_env_roots(monkeypatch)
 )
 def test_ordinary_paths_survive_task_text_normalization(ordinary_path):
     prompt = f"Inspect {ordinary_path} for regressions"
-    normalized = canonical_task_text("task", prompt)
+    normalized = canonical_task_text("task", prompt, is_win32=True)
     assert ordinary_path in normalized
 
 
-def test_warm_prototype_reuses_forecasts_across_windows_and_posix_scratch_variants(tmp_path):
+def test_warm_prototype_reuses_forecasts_across_windows_and_posix_scratch_variants(tmp_path, monkeypatch):
+    from howhard import prototypes
+    from functools import partial
+
+    monkeypatch.setattr(prototypes, "canonical_task_text", partial(canonical_task_text, is_win32=True))
     spy = SpyLLM()
     engine = Engine(directory=tmp_path, llm=spy, retrieval=TopicSimilarityDouble())
 
@@ -437,6 +441,7 @@ def test_accounting_collect_without_o_nonblock_and_with_crlf_utf8_bom_inputs(tmp
     assert envelope["status"] == "complete"
     assert envelope["segments"][0]["reported_tokens"] == 120
 
+    monkeypatch.setattr(sys, "platform", "win32")
     # 2. PowerShell UTF-8 BOM + CRLF in howhard.toml, .howhard-description, README.md, and --text-file.
     bom_proj = tmp_path / "bom-project"
     bom_proj.mkdir()
@@ -720,10 +725,11 @@ def test_review_r1_empty_env_var_fails_closed(tmp_path, monkeypatch):
         load_config(directory=proj)
 
 
-def test_review_r1_crlf_boundary_truncation_at_32770_bytes(tmp_path):
+def test_review_r1_crlf_boundary_truncation_at_32770_bytes(tmp_path, monkeypatch):
     """[non-blocking] >= 32770-byte file with CRLF straddling byte 32767 must report truncated=True."""
     from howhard import semantic
 
+    monkeypatch.setattr(sys, "platform", "win32")
     proj = tmp_path / "crlf-trunc"
     proj.mkdir()
     readme = proj / "README.md"
@@ -757,7 +763,7 @@ def test_review_r1_crlf_boundary_truncation_at_32770_bytes(tmp_path):
     ],
 )
 def test_review_r1_file_uri_and_bare_root_punctuation_normalization(raw_prompt, expected):
-    assert canonical_task_text("task", raw_prompt) == expected
+    assert canonical_task_text("task", raw_prompt, is_win32=True) == expected
 
 
 def test_review_r1_case_sensitive_samefile_and_payload_store_message(tmp_path, monkeypatch):
@@ -790,3 +796,107 @@ def test_review_r1_case_sensitive_samefile_and_payload_store_message(tmp_path, m
         payload_store._connect(cfg)
 
 
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX forecast compatibility")
+def test_posix_legacy_forecast(tmp_path):
+    class ExactMatch(TopicSimilarityDouble):
+        def score(self, query, documents):
+            return [12.0 if query == document else -18.0 for document in documents]
+
+    spy = SpyLLM()
+    engine = Engine(directory=tmp_path, llm=spy, retrieval=ExactMatch())
+    engine.pick("task", "Review", native_candidates=CANDIDATES, seed=7)
+    spy.calls.clear()
+    result = engine.pick("task", "Review ./tmp/index.md", native_candidates=CANDIDATES, seed=7)
+    assert result["semantic"]["backend"] == "prototype-materialized"
+    assert spy.calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX snapshot compatibility")
+def test_posix_legacy_snapshot(tmp_path):
+    from howhard import semantic
+    from howhard.context import digest
+
+    path = tmp_path / "README.md"
+    path.write_bytes(b"hello\r\n")
+    engine = Engine(directory=tmp_path)
+    snapshot = capture_project(engine.config)
+    stamps = [["README.md", path.stat().st_size, path.stat().st_mtime_ns]]
+    snapshot["fingerprint"] = digest([snapshot["parameters"], "\fREADME.md\nhello\r\n\n\f",
+                                      snapshot["revision"], stamps, []])
+    result = semantic.tool(engine, {"tool": "project.read", "path": path.name}, project_snapshot=snapshot)
+    assert result["text"] == "hello\r\n"
+
+
+def test_win32_literal_read(tmp_path, monkeypatch):
+    from howhard import semantic
+
+    monkeypatch.setenv("USERNAME", "alice")
+    project = tmp_path / "%USERNAME%"
+    project.mkdir()
+    (project / "howhard.toml").write_text('project = "local"', encoding="utf-8")
+    for name in ("%USERNAME%.md", "alice.md"):
+        (project / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "win32")
+    engine = Engine(directory=project)
+    assert engine.config.project_root == project
+    assert engine.config.state_root == project / ".howhard"
+    snapshot = capture_project(engine.config)
+    result = semantic.tool(engine, {"tool": "project.read", "path": "%USERNAME%.md"}, project_snapshot=snapshot)
+    assert result["text"] == "%USERNAME%.md"
+
+
+def test_derived_journal_lock_in_literal_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("USERNAME", "alice")
+    monkeypatch.setenv("STORE", str(tmp_path / "%USERNAME%"))
+    (tmp_path / "howhard.toml").write_text(
+        '[[logs]]\npath = ".howhard/pending.lock"\nproject = "local"\n', encoding="utf-8"
+    )
+    with pytest.raises(HowHardError, match="distinct"):
+        load_config(directory=tmp_path, state_directory="%STORE%")
+
+
+def test_explicit_config_path_expands_at_intake(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("CFGDIR", str(tmp_path))
+    (tmp_path / "settings.toml").write_text('project = "local"', encoding="utf-8")
+    assert load_config("%CFGDIR%/settings.toml").data["project"] == "local"
+
+
+def test_explicit_journal_path_expands_at_intake(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    monkeypatch.setattr(_os_compat, "is_win32_platform", lambda override=None: True if override is None else override)
+    target = tmp_path / "%USERNAME%"
+    monkeypatch.setenv("DEST", str(target))
+    monkeypatch.setenv("USERNAME", "alice")
+    engine = Engine(directory=tmp_path, journal_path="%DEST%/pending.jsonl")
+    expected = target / "pending.jsonl"
+    assert engine.config.data["journal"] == str(expected)
+    _, blobs = storage.snapshot(engine.config)
+    assert blobs[-1][0] == expected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permits carriage returns in filenames")
+def test_posix_capture_and_read_preserve_carriage_returns(tmp_path):
+    from howhard import semantic
+    from howhard.context import project_description
+
+    (tmp_path / "README.md\r").write_bytes(b"# Polar\r\n\r\nPolar expeditions.\r\n")
+    (tmp_path / "README.rst").write_bytes(b"Rainforest monitoring measures rainfall.\r\n")
+    engine = Engine(directory=tmp_path)
+    snapshot = capture_project(engine.config)
+    assert "README.md\r\n" in snapshot["text"]
+    assert "Rainforest" in project_description(snapshot)
+    result = semantic.tool(engine, {"tool": "project.read", "path": "README.rst"})
+    assert result["text"] == "Rainforest monitoring measures rainfall.\r\n"
+
+
+def test_reused_configuration_honors_changed_journal(tmp_path):
+    config = Engine(directory=tmp_path, journal_path=tmp_path / "first.jsonl").config
+    config.data["journal"] = "second.jsonl"
+    engine = Engine(config)
+    _, blobs = storage.snapshot(engine.config)
+    assert blobs[-1][0] == tmp_path / "second.jsonl"
