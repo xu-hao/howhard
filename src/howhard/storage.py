@@ -18,6 +18,15 @@ INTERRUPTED_CAUSES = ("usage_limit", "provider_error", "host_error", "cancelled"
 ALL_CAUSES = ("depth", "capability", "usage_limit", "provider_error", "host_error", "cancelled", "unrecorded")
 
 
+class RunLogError(HowHardError):
+    """A log validation failure with enough context to check a frozen reference."""
+
+    def __init__(self, message, row, *, missing=None):
+        super().__init__(message)
+        self.row = row
+        self.missing = missing
+
+
 @contextmanager
 def locked(config, *, operation="storage write"):
     from . import _os_compat
@@ -199,7 +208,12 @@ def parse_rows(blobs, config):
                 row = json.loads(value)
             except (ValueError, TypeError) as exc:
                 raise HowHardError(f"{where}: invalid JSON object") from exc
-            validate_row(row, config, where)
+            try:
+                validate_row(row, config, where)
+            except HowHardError as exc:
+                if isinstance(row, dict) and isinstance(row.get("id"), str):
+                    raise RunLogError(str(exc), {**row, "project": project}) from exc
+                raise
             if row["id"] in seen:
                 duplicates.add(row["id"])
             locations[row["id"]] = path, line
@@ -219,7 +233,8 @@ def parse_rows(blobs, config):
         # must exist, not be future-dated, and form an acyclic dependency. This keeps
         # valid amendments readable when flush moves them before another log.
         if target_location is None or (target_location[0] == path and target_location[1] >= line) or seen[target]["date"] > row["date"]:
-            raise HowHardError(f"{path}: line {line}.amends: unknown or later id {target!r}")
+            raise RunLogError(f"{path}: line {line}.amends: unknown or later id {target!r}", row,
+                              missing=target if target_location is None else None)
     ordered, done = [], set()
     for row in rows:
         chain, visiting = [], set()

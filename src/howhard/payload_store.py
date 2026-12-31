@@ -8,8 +8,8 @@ import sqlite3
 
 import zstandard as zstd
 
-from . import _os_compat
-from .context import digest
+from . import _os_compat, payload_archive
+from .context import canonical
 from .validation import HowHardError
 
 NAME = "payloads.sqlite3"
@@ -38,6 +38,8 @@ def _connect(config, *, write=False):
             db.execute("""CREATE TABLE IF NOT EXISTS payload_variants (
                 kind TEXT NOT NULL, payload_id TEXT NOT NULL, raw_sha256 TEXT NOT NULL,
                 payload BLOB NOT NULL, PRIMARY KEY(kind, payload_id, raw_sha256))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS archived_history (
+                digest TEXT PRIMARY KEY, payload BLOB NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS decisions (
                 decision_id TEXT PRIMARY KEY, payload BLOB NOT NULL, created_at TEXT NOT NULL,
                 chosen TEXT, context_summary TEXT, selection TEXT, task_type TEXT, risk_class TEXT,
@@ -102,18 +104,19 @@ def _validate_payload(kind, identifier, blob):
         raise HowHardError(f"{kind}: invalid payload ID")
     try:
         value = json.loads(blob)
+        encoded = canonical(value)
     except (ValueError, UnicodeError) as exc:
         raise HowHardError(f"{kind}: invalid JSON for {identifier}") from exc
-    if not isinstance(value, dict) or digest(value) != identifier:
+    if not isinstance(value, dict) or sha256(encoded).hexdigest() != identifier:
         raise HowHardError(f"{kind}: content does not match ID {identifier}")
-    return value
+    return value, encoded
 
 
-def _insert(db, kind, identifier, blob, *, created_at=None):
-    value = _validate_payload(kind, identifier, blob)
+def _insert(db, kind, identifier, blob, *, created_at=None, archive=False):
+    value, encoded = _validate_payload(kind, identifier, blob)
     existing = db.execute(f"SELECT payload FROM {kind} WHERE {kind[:-1]}_id=?", (identifier,)).fetchone()
     if existing is not None:
-        old = zstd.ZstdDecompressor().decompress(existing[0])
+        old = payload_archive.decode(db, existing[0])
         if old != blob:
             # An ID hashes the JSON value, so whitespace variants share the ID.
             # Keep both exact byte streams when two commits for one ID differ bytewise.
@@ -122,7 +125,12 @@ def _insert(db, kind, identifier, blob, *, created_at=None):
             db.execute(f"UPDATE {kind} SET payload=? WHERE {kind[:-1]}_id=?",
                        (zstd.ZstdCompressor(level=3).compress(blob), identifier))
         return
-    compressed = zstd.ZstdCompressor(level=3).compress(blob)
+    compressor = zstd.ZstdCompressor(level=3)
+    compressed = None
+    if archive and len(blob) == len(encoded) + 1 and blob.endswith(b"\n") and blob.startswith(encoded):
+        compressed = payload_archive.pack(kind, value, payload_archive.entry_writer(db, compressor), compressor)
+    if compressed is None:
+        compressed = compressor.compress(blob)
     if kind == "requests":
         db.execute("INSERT INTO requests VALUES (?, ?)", (identifier, compressed))
     else:
@@ -131,12 +139,12 @@ def _insert(db, kind, identifier, blob, *, created_at=None):
                    (identifier, compressed, *_summary(value, created_at)))
 
 
-def put(config, kind, identifier, blob):
+def put(config, kind, identifier, blob, *, archive=False):
     """Commit an immutable payload; caller must hold storage.locked admission."""
     db = _connect(config, write=True)
     try:
         with db:
-            _insert(db, kind, identifier, blob)
+            _insert(db, kind, identifier, blob, archive=archive)
     except sqlite3.Error as exc:
         from .writes import WriteDependencyError
         raise WriteDependencyError(config.state_root, "payload database", str(exc)) from exc
@@ -152,7 +160,7 @@ def get(config, kind, identifier):
         return None
     try:
         row = db.execute(f"SELECT payload FROM {kind} WHERE {kind[:-1]}_id=?", (identifier,)).fetchone()
-        return zstd.ZstdDecompressor().decompress(row[0]) if row else None
+        return payload_archive.decode(db, row[0]) if row else None
     except (sqlite3.Error, zstd.ZstdError) as exc:
         raise HowHardError(f"{kind}: corrupt payload store") from exc
     finally:

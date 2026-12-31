@@ -8,6 +8,27 @@ class HowHardError(ValueError):
     """Invalid input or an unsuccessful operation, suitable for a CLI diagnostic."""
 
 
+class FrozenReferenceError(HowHardError):
+    """An immutable value recorded by a request or receipt cannot be recovered."""
+
+    def __init__(self, kind, identifier, problem, *, version=None):
+        self.kind = kind
+        self.identifier = identifier
+        self.problem = problem
+        self.version = version
+        label = f"{kind} {identifier!r}"
+        if version is not None:
+            label += f" version {version}"
+        super().__init__(f"frozen reference: {label} is {problem}")
+
+    def as_dict(self):
+        result = {"code": "frozen_reference", "message": str(self), "kind": self.kind,
+                  "id": self.identifier, "problem": self.problem}
+        if self.version is not None:
+            result["version"] = self.version
+        return result
+
+
 def table(value, where):
     if not isinstance(value, dict):
         raise HowHardError(f"{where}: expected a table/object")

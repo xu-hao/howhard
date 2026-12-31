@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .context import DECISION_FORMAT, FORMAT, LEGACY_DECISION_V7, LEGACY_DECISION_V8, LEGACY_DECISION_V9, LEGACY_DECISION_V10, canonical, digest, validate_project, validate_text
-from .validation import HowHardError, effort as validate_effort, keys, text
+from .validation import FrozenReferenceError, HowHardError, effort as validate_effort, keys, text
 
 
 def host(receipt):
@@ -87,7 +87,7 @@ def save(config, result):
     from .storage import locked
     with locked(config, operation="receipt commit"):
         from .payload_store import put
-        put(config, "decisions", decision_id, canonical(value) + b"\n")
+        put(config, "decisions", decision_id, canonical(value) + b"\n", archive=True)
     return decision_id
 
 
@@ -126,6 +126,8 @@ def load(config, source, *, for_scoring=False):
             else:
                 blob = Path(source).read_bytes()
             value = json.loads(blob)
+        except FrozenReferenceError:
+            raise
         except (OSError, ValueError, UnicodeError) as exc:
             raise HowHardError(f"decision: cannot read valid receipt {source}") from exc
         if is_id and digest(value) != source:

@@ -8,10 +8,9 @@ from pathlib import Path
 import sqlite3
 import sys
 
-import zstandard as zstd
-
 from howhard._os_compat import is_link_or_junction
 from howhard.config import load_config
+from howhard.payload_archive import decode
 from howhard.payload_store import ID, TABLES, _connect, _insert, _validate_payload, get
 from howhard.state import check
 from howhard.storage import locked
@@ -107,7 +106,7 @@ def migrate_store(config, *, batch_size=64):
                                 f"SELECT payload FROM {kind} WHERE {kind[:-1]}_id=?",
                                 (path.stem,),
                             ).fetchone()
-                            if row is None or zstd.ZstdDecompressor().decompress(row[0]) != blob:
+                            if row is None or decode(db, row[0]) != blob:
                                 raise HowHardError(f"{kind}: round-trip mismatch for {path}")
                             compressed_lengths[path] = len(row[0])
                 except sqlite3.Error as exc:

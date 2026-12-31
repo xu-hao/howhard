@@ -613,7 +613,7 @@ def test_requests_prepared_before_this_contract_are_not_reused(tmp_path):
     engine = Engine(directory=tmp_path)
     prepared = engine.prepare("task", TASK, native_candidates=[{"model": "fixture/worker", "effort": "high"}])
     value = json.loads(get(engine.config, "requests", prepared["request_id"]))
-    assert value["format"] == "howhard-agent-request-v8" and value["host"] is None
+    assert value["format"] == "howhard-agent-request-v9" and value["host"] is None
     older = {k: v for k, v in value.items() if k != "host"}
     older["format"] = "howhard-agent-request-v6"
     with locked(engine.config):

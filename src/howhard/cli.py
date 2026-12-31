@@ -9,7 +9,7 @@ from . import __version__, _os_compat
 from .engine import Engine
 from .config import load_config
 from .storage import ALL_CAUSES, OBSERVATION_OUTCOMES
-from .validation import HowHardError
+from .validation import FrozenReferenceError, HowHardError
 
 
 def common(command):
@@ -67,6 +67,9 @@ def parser():
             command.add_argument("--file", required=True, help="response/queries JSON file")
         if name == "decide":
             command.add_argument("--seed", type=int)
+    cleanup = commands.add_parser("cleanup-payloads", help="compact existing SQLite history copies")
+    common(cleanup)
+    cleanup.add_argument("--dry-run", action="store_true", help="estimate savings and disk requirements")
     usage = commands.add_parser("usage", help="collect or attach explicitly owned execution usage offline")
     operations = usage.add_subparsers(dest="usage_command", required=True)
     for name in ("collect", "attach"):
@@ -228,6 +231,13 @@ def main(argv=None):
             _os_compat.emit_line(json.dumps(result, allow_nan=False, sort_keys=True))
             return 0
         config = load_config(args.config, directory=Path.cwd(), state_directory=args.state_dir)
+        if args.command == "cleanup-payloads":
+            from .payload_cleanup import cleanup
+            from .writes import WritePolicy
+            config.write_policy = WritePolicy(args.write_timeout)
+            result = cleanup(config, dry_run=args.dry_run)
+            _os_compat.emit_line(json.dumps(result, indent=None if args.json else 2, sort_keys=True))
+            return 0
         if args.command == "writes":
             from .writes import status
             _os_compat.emit_line(json.dumps(status(config.state_root), sort_keys=True))
@@ -238,7 +248,8 @@ def main(argv=None):
             from .native import host_name, resolve
             route_options["host"] = host_name(args.host)
             native_candidates = resolve(config, read_json(args.candidates) if args.candidates is not None else None, args.inventory)
-        engine = Engine(config, journal_path=args.journal, write_timeout=args.write_timeout)
+        engine = Engine(config, journal_path=args.journal, write_timeout=args.write_timeout,
+                        _request_id=getattr(args, "request_id", None))
         context_options = {}
         if args.command in ("pick", "summary", "observe", "context"):
             if args.text_file is not None:
@@ -314,7 +325,7 @@ def main(argv=None):
     except (HowHardError, OSError) as exc:
         from .writes import WriteError
         from .request_state import StaleRequest
-        if args.json and isinstance(exc, (WriteError, StaleRequest)):
+        if args.json and isinstance(exc, (WriteError, StaleRequest, FrozenReferenceError)):
             _os_compat.emit_line(json.dumps({"error": exc.as_dict()}), sys.stderr)
             return 2
         _os_compat.emit_line(f"howhard: {exc}", sys.stderr)

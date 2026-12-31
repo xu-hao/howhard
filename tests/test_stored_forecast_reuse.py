@@ -11,9 +11,11 @@ Every fixture is synthetic and owns its state.
 from copy import deepcopy
 import json
 import math
+import random
 import sqlite3
 
 import pytest
+import zstandard
 
 from conftest import forecast_request
 from howhard import Engine, RetrievalPipeline, prototypes
@@ -556,11 +558,32 @@ def cell_stats(engine):
     return json.loads(stats)
 
 
-@pytest.mark.parametrize("run_host, timely_share", [("host-one", (1.5 / 10) ** 2), ("host-two", 1.0), (None, 1.0)])
-def test_clean_run_is_timely_against_the_forecast_of_its_own_host(tmp_path, run_host, timely_share):
+@pytest.mark.parametrize("run_host, timely_share, storage", [
+    ("host-one", (1.5 / 10) ** 2, "packed"),
+    ("host-two", 1.0, "packed"),
+    (None, 1.0, "packed"),
+    ("host-one", (1.5 / 10) ** 2, "plain"),
+    ("host-one", (1.5 / 10) ** 2, "cleaned"),
+])
+def test_clean_run_is_timely_against_the_forecast_of_its_own_host(
+        tmp_path, monkeypatch, capsys, run_host, timely_share, storage):
     engine = Engine(directory=tmp_path, retrieval=TopicDouble())
+    audit = "Audit entry" if storage == "packed" else random.Random(255).randbytes(4096).hex()
+    engine.memory.add("Unrelated", audit)
     decisions = {"host-one": route(engine, "Tune alpha queue", WORKER, stated(0.2, 0.1, seconds=100.0), host="host-one"),
                  "host-two": route(engine, "Tune alpha queue", WORKER, stated(0.2, 0.1, seconds=10000.0), host="host-two")}
+    if storage != "packed":
+        # Emulate receipts written before history packing, retaining their exact JSON.
+        compressor = zstandard.ZstdCompressor(level=3)
+        rows = [(compressor.compress(canonical(value) + b"\n"), digest(value)) for value in decisions.values()]
+        with locked(engine.config), sqlite3.connect(engine.config.state_root / "payloads.sqlite3") as db:
+            db.executemany("UPDATE decisions SET payload = ? WHERE decision_id = ?", rows)
+            db.execute("DELETE FROM archived_history")
+    if storage == "cleaned":
+        from howhard.cli import main
+        monkeypatch.chdir(tmp_path)
+        assert main(["cleanup-payloads", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["decisions"] == 2
     # The run took 1,000 active seconds: ten times host-one's forecast and a tenth of host-two's.
     if run_host is None:
         # A run with no decision belongs to the unnamed host, which stored no forecast: no overrun discount.
