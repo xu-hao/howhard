@@ -92,9 +92,11 @@ timeout, for example 200 ms, can time out while a writer retries a replacement.
 Ticket removal under the queue guard uses delays of 1, 2, 5, 10 and 20 ms for Windows
 errors 5 and 32. Other writers can wait for the guard during those 38 ms of sleeps.
 If the unlocked ticket remains pinned, a later writer attempts to reap it once without
-sleeping. After a successful admission body, Windows teardown errors leave the write
+sleeping. After a successful admission body, ordinary Windows teardown errors leave the write
 successful. A release error produces one notice on standard error because an unreleased
-lock may delay peers until process exit. A body error still reaches its caller.
+lock may delay peers until process exit. A teardown interrupt such as `KeyboardInterrupt`
+or `SystemExit` reaches the caller after cleanup finishes. If the body already failed,
+its exception takes precedence.
 POSIX performs the file operation once.
 Ticket probes and reads retain their separate 188 ms retry budget.
 
@@ -180,7 +182,7 @@ All numbers below were computed directly against `src/howhard/_os_compat.py` and
    A's ticket with `_live()`, acquires and releases the sentinel byte, reaps the dead
    file, and enters its turn immediately.
 6. **Ticket release fails after the body finishes.** Windows attempts unlock, close
-   and removal even if an earlier step fails. A successful body stays successful.
+   and removal even if an earlier step fails. An ordinary release error preserves success.
    A release failure emits one notice to standard error. A body exception such as
    `WriteCancelled` remains the caller's error. On POSIX a cleanup failure after a
    successful body still raises `WriteDependencyError`.

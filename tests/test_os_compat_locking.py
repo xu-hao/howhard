@@ -1188,9 +1188,10 @@ def test_win32_cleanup_teardown_survives_interrupt_during_contended_guard(tmp_pa
                         locker.in_cleanup = True
                         raise RuntimeError("primary body boom")
             else:
-                with writes.admit(store, operation="interrupt-clean-exit"):
-                    events.clear()
-                    locker.in_cleanup = True
+                with pytest.raises(KeyboardInterrupt, match="ctrl-c during contended guard wait"):
+                    with writes.admit(store, operation="interrupt-clean-exit"):
+                        events.clear()
+                        locker.in_cleanup = True
 
         assert ("unlock", "ticket") in events
         assert ("close", "ticket") in events
@@ -1472,3 +1473,19 @@ def test_status_preserves_first_ticket_refusal(tmp_path, monkeypatch):
         writes.status(tmp_path)
     assert len(errors) > 1
     assert refused.value.__cause__ is errors[0]
+
+
+def test_interrupt_during_ticket_unlock_reaches_caller_after_removal(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    def unlock(handle):
+        if Path(handle.name).parent.name == "write-queue":
+            raise KeyboardInterrupt("ticket unlock")
+
+    locker = SimpleNamespace(lock=lambda *args, **kwargs: None, unlock=unlock, close_before_unlink=lambda: True)
+    monkeypatch.setattr(_os_compat, "_default_locker", locker)
+    with pytest.raises(KeyboardInterrupt, match="ticket unlock"):
+        with writes.admit(tmp_path) as turn:
+            ticket = tmp_path / "write-queue" / f"{turn.ticket}.json"
+            assert ticket.is_file()
+    assert not ticket.exists()
