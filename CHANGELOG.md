@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Index duplicate execution usage (#257).** Validate effective usage with owner
+  indexes for segment source IDs and authoritative receipt keys, and sorted
+  per-session span checks. Large histories avoid pairwise segment scans while
+  retaining the same accepted histories and first error, including corrections,
+  whole-session child claims, open ends, adjacent spans, and cross-coordinate
+  claims. Stored formats and validation call sites are unchanged.
+
 ## 7.4.0 — 2026-12-31
 
 This is the first release with native Windows support. You can route tasks and record

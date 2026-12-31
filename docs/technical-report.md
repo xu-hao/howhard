@@ -87,6 +87,8 @@ section 16 the statistical assumptions and limits.
 
 The [frozen history report](frozen-history.md) derives how the backend stores and
 verifies the exact run and memory inputs used across these stages.
+The [duplicate execution usage index](usage-duplicate-index.md) derives how the
+backend rejects overlapping measured usage while scaling to long histories.
 
 ## 2 Related work
 

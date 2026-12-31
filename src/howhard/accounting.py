@@ -2,6 +2,7 @@
 import abc
 from copy import deepcopy
 from datetime import datetime
+import heapq
 import hashlib
 import json
 import os
@@ -219,28 +220,144 @@ def validate(value):
 
 def duplicates(rows):
     """Check effective executions, so replacing an execution's own claims is permitted."""
-    owners = []
-    for row in rows:
+    usages = []
+    invalid = None
+    for position, row in enumerate(rows):
         usage = row.get('execution_usage')
         if usage is None:
             continue
-        validate(usage)
-        if usage['execution_id'] != row['id']:
-            raise HowHardError('execution_usage.execution_id: must identify the original observation')
-        for old, other in owners:
-            if usage['execution_id'] == old['execution_id']:
-                continue
-            bills = {(s['billed_cost']['source'], s['billed_cost']['receipt_id']) for s in usage['segments'] if s['billed_cost'] is not None}
-            old_bills = {(s['billed_cost']['source'], s['billed_cost']['receipt_id']) for s in old['segments'] if s['billed_cost'] is not None}
-            if bills & old_bills:
-                raise HowHardError('billed_cost: authoritative receipt already belongs to another execution')
-            if any(a['source_id'] == b['source_id'] for a in usage['segments'] for b in old['segments']):
-                raise HowHardError('execution_usage: source identity already belongs to another execution')
-            for a in usage['claims']:
-                for b in old['claims']:
-                    if a['session_id'] == b['session_id'] and (a['coordinate_id'] != b['coordinate_id'] or ((a['end'] is None or b['start'] < a['end']) and (b['end'] is None or a['start'] < b['end']))):
-                        raise HowHardError('execution_usage: source span overlaps another execution')
-        owners.append((usage, row['id']))
+        try:
+            validate(usage)
+            if usage['execution_id'] != row['id']:
+                raise HowHardError('execution_usage.execution_id: must identify the original observation')
+        except HowHardError as exc:
+            invalid = exc
+            break
+        usages.append((position, usage))
+
+    # A duplicate in the valid prefix precedes an invalid later row. Keep the
+    # earliest (new row, old owner, check kind), matching the old nested loops.
+    errors = ('billed_cost: authoritative receipt already belongs to another execution',
+              'execution_usage: source identity already belongs to another execution',
+              'execution_usage: source span overlaps another execution')
+    first = None
+
+    def record(new, old, kind):
+        nonlocal first
+        candidate = (new, old, kind)
+        if first is None or candidate < first:
+            first = candidate
+
+    bills, sources = {}, {}
+    claims = {}
+    for position, usage in usages:
+        owner = usage['execution_id']
+        bill_keys = {(segment['billed_cost']['source'], segment['billed_cost']['receipt_id'])
+                     for segment in usage['segments'] if segment['billed_cost'] is not None}
+        source_keys = {segment['source_id'] for segment in usage['segments']}
+        for keys, index, kind in ((bill_keys, bills, 0), (source_keys, sources, 1)):
+            for key in keys:
+                previous = _other_owner(index.get(key, ()), owner)
+                if previous is not None:
+                    record(position, previous[0], kind)
+            for key in keys:
+                index[key] = _first_two_owners(index.get(key, ()), ((position, owner),))
+        for claim in usage['claims']:
+            claims.setdefault(claim['session_id'], {}).setdefault(claim['coordinate_id'], []).append(
+                (position, owner, claim['start'], claim['end']))
+
+    for coordinates in claims.values():
+        names = sorted(coordinates)
+        coordinate_index = _OwnerIndex(len(names))
+        all_claims = sorted((position, owner, coordinate)
+                            for coordinate, spans in coordinates.items()
+                            for position, owner, _, _ in spans)
+        name_to_index = {name: index for index, name in enumerate(names)}
+        for position, owner, coordinate in all_claims:
+            index = name_to_index[coordinate]
+            candidates = _first_two_owners(coordinate_index.query(0, index),
+                                           coordinate_index.query(index + 1, len(names)))
+            previous = _other_owner(candidates, owner)
+            if previous is not None:
+                record(position, previous[0], 2)
+            coordinate_index.set(index, _first_two_owners(coordinate_index.query(index, index + 1),
+                                                          ((position, owner),)))
+
+        for spans in coordinates.values():
+            spans.sort(key=lambda span: span[2])
+            positions = sorted({span[0] for span in spans})
+            position_index = {position: index for index, position in enumerate(positions)}
+            owner_index = _OwnerIndex(len(positions))
+            active = {position: 0 for position in positions}
+            ends = []
+            for serial, (position, owner, start, end) in enumerate(spans):
+                while ends and ends[0][0] <= start:
+                    _, _, expired = heapq.heappop(ends)
+                    active[expired] -= 1
+                    if not active[expired]:
+                        owner_index.set(position_index[expired], ())
+                previous = _other_owner(owner_index.all(), owner)
+                if previous is not None:
+                    record(max(position, previous[0]), min(position, previous[0]), 2)
+                active[position] += 1
+                owner_index.set(position_index[position], ((position, owner),))
+                if end is not None:
+                    heapq.heappush(ends, (end, serial, position))
+
+    if first is not None:
+        raise HowHardError(errors[first[2]])
+    if invalid is not None:
+        raise invalid
+
+
+def _first_two_owners(*groups):
+    """Keep the first two distinct execution IDs in row order."""
+    candidates = sorted((item for group in groups for item in group), key=lambda item: item[0])
+    result = []
+    for item in candidates:
+        if all(item[1] != earlier[1] for earlier in result):
+            result.append(item)
+            if len(result) == 2:
+                break
+    return tuple(result)
+
+
+def _other_owner(candidates, owner):
+    return next((item for item in candidates if item[1] != owner), None)
+
+
+class _OwnerIndex:
+    """Segment tree of the first two distinct owners over index ranges."""
+
+    def __init__(self, length):
+        self.length = length
+        self.width = 1 << (length - 1).bit_length()
+        self.nodes = [()] * (2 * self.width)
+
+    def set(self, index, value):
+        node = self.width + index
+        self.nodes[node] = value
+        while node > 1:
+            node //= 2
+            self.nodes[node] = _first_two_owners(self.nodes[2 * node], self.nodes[2 * node + 1])
+
+    def query(self, start, stop):
+        start += self.width
+        stop += self.width
+        found = ()
+        while start < stop:
+            if start & 1:
+                found = _first_two_owners(found, self.nodes[start])
+                start += 1
+            if stop & 1:
+                stop -= 1
+                found = _first_two_owners(found, self.nodes[stop])
+            start //= 2
+            stop //= 2
+        return found
+
+    def all(self):
+        return self.nodes[1]
 
 
 def _host_version(adapter, value, where):

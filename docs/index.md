@@ -56,6 +56,8 @@ each method and its operational boundaries in detail.
   Win32 Job Objects, suspended creation-time assignment, pipe EOF safety and limits.
 - [Frozen history](frozen-history.md) — ordered request references, receipt packing
   and explicit SQLite compaction.
+- [Duplicate execution usage index](usage-duplicate-index.md) — exact ownership
+  checks, span ordering, and scaling with usage history.
 
 ```{toctree}
 :hidden:
@@ -70,6 +72,7 @@ rule-benchmark
 locking
 process-trees
 frozen-history
+usage-duplicate-index
 ```
 
 ## Reference
