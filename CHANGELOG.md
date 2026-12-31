@@ -46,8 +46,8 @@
   `state.scratch_roots()`, and directory-junction capture/retrieval exclusion while keeping
   POSIX roots unchanged. Update `prototypes.canonical_task_text` to strip Windows temporary
   and scratch paths (including spaces, Unicode, 8.3/long `%TEMP%` roots, and `\\?\` prefixes)
-  alongside POSIX `/var/tmp` and `/tmp` while preserving ordinary project and application
-  paths. Guard `writes._store_key()` against `os.path.realpath` `OSError` and wrap pre-lock
+  alongside `/var/tmp` and `/tmp` on Windows. POSIX retains its previous scratch matching
+  and fingerprints project text before normalizing CRLF for readers. Guard `writes._store_key()` against `os.path.realpath` `OSError` and wrap pre-lock
   `Path.resolve()`, `current()`, and `Path.exists()` `OSError` failures across
   `writes.admit()`, `writes.status()`, `storage.reading()`, `storage.locked()`, and
   `state.check()` in `WriteDependencyError`. Harden Windows runtime I/O for missing

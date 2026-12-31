@@ -197,7 +197,9 @@ def capture_project(config, overrides=None, *, required_path=None):
             try:
                 content = path.open("rb")
                 with content:
-                    descriptor = content.read(SETTINGS["text_limit"]).decode("utf-8", errors="replace").replace("\r\n", "\n")
+                    descriptor = content.read(SETTINGS["text_limit"]).decode("utf-8", errors="replace")
+                if win32:
+                    descriptor = descriptor.replace("\r\n", "\n")
                 descriptors.append((relative.as_posix(), descriptor))
                 if name == "pyproject.toml":
                     params["has_typing"] |= "[tool.mypy" in descriptor or "[tool.pyright" in descriptor
@@ -228,7 +230,8 @@ def capture_project(config, overrides=None, *, required_path=None):
     for _, path in sorted(sources)[:SETTINGS["source_files"]]:
         try:
             with path.open("rb") as handle:
-                snippets.append(handle.read(SETTINGS["source_chars"]).decode("utf-8", errors="replace").replace("\r\n", "\n"))
+                snippet = handle.read(SETTINGS["source_chars"]).decode("utf-8", errors="replace")
+                snippets.append(snippet.replace("\r\n", "\n") if win32 else snippet)
         except OSError:
             continue
     budget = SETTINGS["text_limit"] // 2
@@ -244,7 +247,7 @@ def capture_project(config, overrides=None, *, required_path=None):
     source_text = "\n".join(snippets)[:budget - 1]
     text = "\n".join(part for part in (documentation, source_text) if part)
     params.update(overrides or {})
-    value = {"format": PROJECT_FORMAT, "parameters": params, "text": text, "revision": revision,
+    value = {"format": PROJECT_FORMAT, "parameters": params, "text": text.replace("\r\n", "\n"), "revision": revision,
              "fingerprint": digest([params, text, revision, stamps, sorted(changed_paths)]), "truncated": truncated}
     # The description file is one of the captured files, so its size and time are in the fingerprint.
     description = next((path for relative, path in paths if relative == Path(DESCRIPTION_FILE)), None)

@@ -97,7 +97,7 @@ Cold-start stateless LLM calls evaluate capability at most once per unseen
 `(prototype, model, effort, host)`, against the prototype's synthesized
 `(representative_task, representative_context)` (`canonical_task_text` strips worker
 preambles, issue references, commit hashes, POSIX `/var/tmp` and `/tmp` scratch paths, and
-Windows `%TEMP%` / `AppData\Local\Temp` / `Windows\Temp` / drive `Temp` scratch paths
+on Windows, `%TEMP%` / `AppData\Local\Temp` / `Windows\Temp` / drive `Temp` scratch paths
 across separators, case, Unicode, spaces, and `\\?\` extended prefixes while preserving
 ordinary paths), materializing priors, stored forecasts
 and empirical cell statistics in `payloads.sqlite3`. Stage 1 priors are shared by all
