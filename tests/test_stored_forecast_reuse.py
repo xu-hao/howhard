@@ -559,6 +559,7 @@ def cell_stats(engine):
 @pytest.mark.parametrize("run_host, timely_share", [("host-one", (1.5 / 10) ** 2), ("host-two", 1.0), (None, 1.0)])
 def test_clean_run_is_timely_against_the_forecast_of_its_own_host(tmp_path, run_host, timely_share):
     engine = Engine(directory=tmp_path, retrieval=TopicDouble())
+    engine.memory.add("Unrelated", "Audit entry")
     decisions = {"host-one": route(engine, "Tune alpha queue", WORKER, stated(0.2, 0.1, seconds=100.0), host="host-one"),
                  "host-two": route(engine, "Tune alpha queue", WORKER, stated(0.2, 0.1, seconds=10000.0), host="host-two")}
     # The run took 1,000 active seconds: ten times host-one's forecast and a tenth of host-two's.
