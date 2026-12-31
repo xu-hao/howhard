@@ -355,6 +355,7 @@ class _RunHosts:
         import zstandard as zstd
 
         from .native import host_name
+        from .payload_archive import decode
 
         try:
             stored = self.db.execute(
@@ -362,7 +363,7 @@ class _RunHosts:
             ).fetchone()
             if stored is None:
                 return None
-            receipt = json.loads(zstd.ZstdDecompressor().decompress(stored[0]))
+            receipt = json.loads(decode(self.db, stored[0]))
             if not isinstance(receipt, dict) or receipt.get("format") != DECISION_FORMAT:
                 return None
             return host_name(receipt.get("host"))
