@@ -16,9 +16,9 @@ each `pick` and `summary`, including repeated calls on the same `Engine`. Git-ba
 scans respect tracked files and untracked files allowed by Git's ignore rules. Other
 directories use a bounded filesystem scan. Generated state such as `.howhard`, virtual
 environments, dependency trees, symlinks, Windows directory junctions, and build output
-is excluded. Captured README, manifest, source-head, `.howhard-description`, and
+is excluded. On Windows, captured README, manifest, source-head, `.howhard-description`, and
 `project.read` text normalize Windows CRLF (`\r\n`) line endings to `\n` and strip an
-optional leading UTF-8 BOM from `.howhard-description`. POSIX fingerprints use the original line endings in bounded project text.
+optional leading UTF-8 BOM from `.howhard-description`. POSIX retains the original line endings in captured and retrieved text and the original UTF-8 decoding of the description file.
 
 The snapshot records parameters, bounded project text, the current Git revision when
 available, a fingerprint, whether the file limit was reached and, when the project has one,

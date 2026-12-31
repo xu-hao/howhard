@@ -88,6 +88,12 @@ class Config:
     # Each refinable constant's value before any refinement: the default or the configured value.
     unrefined: dict = field(default_factory=dict)
 
+    journal_override: Path | None = None
+
+    @property
+    def journal_path(self):
+        return self.journal_override or self.path(self.data["journal"])
+
     def path(self, value):
         raw = text(value, "path")
         return _os_compat.join_config_path(self.base, raw, state_root=self.state_root)
@@ -99,9 +105,9 @@ class Config:
     def validate_paths(self):
         win32 = _os_compat.is_win32_platform()
         names = [log["path"] for log in self.data["logs"]]
-        names.append(self.data["journal"])
-        names.append(str(self.path(self.data["journal"]).with_suffix(".lock")))
         paths = [_os_compat.resolve_path(self.path(name), is_win32=win32) for name in names]
+        journal = self.journal_path
+        paths.extend(_os_compat.resolve_path(p, is_win32=win32) for p in (journal, journal.with_suffix(".lock")))
         keys_ = [PureWindowsPath(os.fspath(p)) if win32 else p for p in paths]
         if len(set(keys_)) != len(keys_):
             raise HowHardError("config paths: logs, journal and lock files must be distinct")
@@ -117,13 +123,14 @@ class Config:
 def load_config(path=None, *, directory=None, state_directory=None):
     win32 = _os_compat.is_win32_platform()
     base = _os_compat.resolve_path(directory or Path.cwd(), is_win32=win32)
+    explicit_path = path is not None
     if path is None and (base / "howhard.toml").is_file():
         path = base / "howhard.toml"
     default = parse_toml(packaged("default_config.toml"), "default config")
     raw = b""
     file_keys = frozenset()
     if path is not None:
-        path = _os_compat.resolve_path(path, is_win32=win32, expand_user=win32)
+        path = _os_compat.resolve_path(path, is_win32=win32, expand_user=win32 and explicit_path, expand_vars=explicit_path)
         base = path.parent
         raw = path.read_bytes()
         overrides = parse_toml(raw, str(path))

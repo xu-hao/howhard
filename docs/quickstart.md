@@ -178,8 +178,8 @@ and agents by model family with `howhard names import --file NAMES.json`
 
 Git worktrees share repository state while each task captures its current checkout.
 Plain folders use local `.howhard`. On native Windows, `%LOCALAPPDATA%` and `%TEMP%`
-(or `%TMP%`) expand inside `HOWHARD_STATE_DIR` and configured path settings, and
-On Windows, temporary scratch paths are normalized alongside POSIX `/var/tmp` and `/tmp`.
+(or `%TMP%`) expand inside `HOWHARD_STATE_DIR` and configured path settings.
+Windows temporary scratch paths are normalized alongside POSIX `/var/tmp` and `/tmp`.
 `paths` shows the resolved locations; the
 [context contract](context.md) explains task snapshots and explicit store selection.
 `report` summarizes observed actions, not unrun alternatives or proven routing

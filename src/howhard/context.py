@@ -124,7 +124,7 @@ def capture_project(config, overrides=None, *, required_path=None):
     root = _os_compat.resolve_path(config.project_root, is_win32=win32)
     state_root = _os_compat.resolve_path(config.state_root, is_win32=win32)
     excluded = {_os_compat.resolve_path(config.path(s["path"]), is_win32=win32) for s in config.data["logs"]}
-    excluded.add(_os_compat.resolve_path(config.path(config.data["journal"]), is_win32=win32))
+    excluded.add(_os_compat.resolve_path(config.journal_path, is_win32=win32))
     listing = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
     included = {os.fsdecode(p) for p in listing.split(b"\0") if p} if listing is not None else None
     def candidates():
@@ -247,13 +247,17 @@ def capture_project(config, overrides=None, *, required_path=None):
     source_text = "\n".join(snippets)[:budget - 1]
     text = "\n".join(part for part in (documentation, source_text) if part)
     params.update(overrides or {})
-    value = {"format": PROJECT_FORMAT, "parameters": params, "text": text.replace("\r\n", "\n"), "revision": revision,
+    value = {"format": PROJECT_FORMAT, "parameters": params, "text": text, "revision": revision,
              "fingerprint": digest([params, text, revision, stamps, sorted(changed_paths)]), "truncated": truncated}
     # The description file is one of the captured files, so its size and time are in the fingerprint.
     description = next((path for relative, path in paths if relative == Path(DESCRIPTION_FILE)), None)
     if description is not None:
         try:
-            written = description.read_bytes()[:SETTINGS["text_limit"]].decode("utf-8-sig", errors="replace").replace("\r\n", "\n").strip()
+            written = description.read_bytes()[:SETTINGS["text_limit"]].decode(
+                "utf-8-sig" if win32 else "utf-8", errors="replace"
+            ).strip()
+            if win32:
+                written = written.replace("\r\n", "\n")
         except OSError:
             written = ""
         if written:
@@ -299,8 +303,7 @@ def _documents(text):
     if not text.startswith(FILE_MARK):
         return None
     documents, path, lines = [], None, []
-    for raw_line in text.split("\n"):
-        line = raw_line.rstrip("\r")
+    for line in text.split("\n"):
         if line.startswith(FILE_MARK):
             if path is not None:
                 documents.append((path, "\n".join(lines), line != FILE_MARK + "…"))
@@ -308,7 +311,7 @@ def _documents(text):
             if path in ("", "…"):
                 return documents
         else:
-            lines.append(line)
+            lines.append(line.removesuffix("\r") if _os_compat.is_win32_platform() else line)
     if path is not None:
         documents.append((path, "\n".join(lines), False))
     return documents

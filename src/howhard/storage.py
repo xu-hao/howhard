@@ -26,7 +26,7 @@ def locked(config, *, operation="storage write"):
 
     try:
         check(config)
-        journal_lock = _os_compat.resolve_path(config.path(config.data["journal"]).with_suffix(".lock"))
+        journal_lock = _os_compat.resolve_path(config.journal_path.with_suffix(".lock"))
         paths = {config.state_root / "storage.lock", journal_lock}
         paths = sorted(paths, key=lambda p: (p != config.state_root / "storage.lock", str(p)))
         previous = current(config.state_root)
@@ -60,7 +60,7 @@ def reading(config):
     try:
         check(config)
         previous = current(config.state_root)
-        journal_lock = _os_compat.resolve_path(config.path(config.data["journal"]).with_suffix(".lock"))
+        journal_lock = _os_compat.resolve_path(config.journal_path.with_suffix(".lock"))
         paths = [config.state_root / "storage.lock", journal_lock]
         if previous is not None and all(p in previous.storage_locks for p in paths):
             check(config)
@@ -243,7 +243,7 @@ def parse_rows(blobs, config):
 
 def snapshot(config):
     specs = [(config.path(log["path"]), log["project"]) for log in config.data["logs"]]
-    specs.append((config.path(config.data["journal"]), config.data["project"]))
+    specs.append((config.journal_path, config.data["project"]))
     blobs = [(path, project, read_bytes(path)) for path, project in specs]
     return parse_rows(blobs, config), blobs
 
