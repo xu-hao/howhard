@@ -523,9 +523,8 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
 
     # 5. A registration failure aborts admission. A teardown failure preserves the body outcome.
     injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
-    with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
-        with writes.admit(store, operation="bad-guard-unlock"):
-            pass
+    with writes.admit(store, operation="bad-guard-unlock"):
+        pass
     injected_unlock_error["code"] = None
     capsys.readouterr()
     with writes.admit(store, operation="bad-ticket-unlock"):
@@ -1489,3 +1488,29 @@ def test_interrupt_during_ticket_unlock_reaches_caller_after_removal(tmp_path, m
             ticket = tmp_path / "write-queue" / f"{turn.ticket}.json"
             assert ticket.is_file()
     assert not ticket.exists()
+
+
+def test_observe_survives_windows_journal_unlock_after_append(project, monkeypatch):
+    from howhard import Engine, _os_compat
+
+    config = project()
+    writer = Engine(config)
+    peer = Engine(config)
+    journal = config.journal_path
+    locker = _os_compat.make_locker()
+    unlock = locker.unlock
+    refused = []
+
+    def fail_once_after_append(handle):
+        if not refused and Path(handle.name) == journal.with_suffix(".lock") and journal.exists() and journal.stat().st_size:
+            refused.append(handle)
+            raise OSError("journal unlock after append")
+        unlock(handle)
+
+    monkeypatch.setattr(locker, "unlock", fail_once_after_append)
+    monkeypatch.setattr(locker, "close_before_unlink", lambda: True)
+    monkeypatch.setattr(_os_compat, "_default_locker", locker)
+    first = writer.observe("X", "claude-opus-5-5", "high", "clean", id="first")
+    assert len(refused) == 1 and refused[0].closed
+    second = peer.observe("X", "claude-opus-5-5", "high", "clean", id="second")
+    assert [json.loads(line) for line in journal.read_bytes().splitlines()] == [first, second]

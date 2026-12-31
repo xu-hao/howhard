@@ -124,7 +124,12 @@ def file_lock(path, wait, *, shared=False):
                 pass
             raise
         else:
-            locker.unlock(handle)
+            try:
+                locker.unlock(handle)
+            except OSError:
+                # Windows releases this lock when the enclosing with-block closes the handle.
+                if not locker.close_before_unlink():
+                    raise
 
 
 _WIN32_DELETE_PENDING_RETRY_DELAYS = (0.001, 0.002, 0.005, 0.010, 0.020, 0.050, 0.100)
