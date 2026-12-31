@@ -80,12 +80,15 @@ evidence, expert bookkeeping and surfaced reader inputs are kept with the
 request, so some of those fields can still grow with history. Compression
 makes total bytes depend on content and overlap.
 
-In the synthetic CLI regression before compaction, a request with one run
-occupied 8,463 compressed bytes. With 12 runs it occupied 60,737 compressed
-bytes, an increase of 52,274 bytes. Each run has its own seeded 4,096-byte random
-note. The regression caps the difference at 2,048 bytes for the v9 reference
-layout with those inputs. It reads the stored BLOB length and prints the
-measured sizes.
+In the synthetic CLI regression, each run has its own seeded 4,096-byte random
+note. The test reads the stored BLOB length, prints the measured sizes and
+caps the difference at 2,048 bytes for the reference layout with those inputs.
+
+| Request layout | Python | One run | 12 runs | Added bytes |
+| --- | --- | ---: | ---: | ---: |
+| v8 with history copies | 3.12 | 8,463 | 60,737 | 52,274 |
+| v9 with references | 3.11 | 3,351 | 4,141 | 790 |
+| v9 with references | 3.12 | 3,350 | 4,139 | 789 |
 
 A receipt copies the full memory snapshot for audit. Its forecasts, evidence
 used for scoring, selection math and other original content remain logically
@@ -111,8 +114,10 @@ S = C_{\mathrm{old}} - C_{\mathrm{new}} - A
 Packing is worthwhile when {math}`S>0`. SQLite uses fixed-size *pages* for the
 on-disk file. Free pages already on its freelist can be reused by later writes.
 The estimated file saving adds those page bytes to positive {math}`S`. SQLite
-page packing and index overhead make this an estimate. The actual run reports
-the difference in file length after `VACUUM`. It budgets two copies of the
+page packing and index overhead make this an estimate. In one Python 3.12
+run of the fixture, the archive gained four new entries, the plan saved
+90,664 compressed payload bytes, and `VACUUM` reclaimed 86,016 file bytes.
+The command required 1,205,026 free bytes before applying the plan. It budgets two copies of the
 current database plus potential page and BLOB growth, using the
 [SQLite VACUUM space rule](https://sqlite.org/lang_vacuum.html).
 
