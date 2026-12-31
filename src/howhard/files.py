@@ -1,5 +1,6 @@
 """Atomic writes for backend-owned durable state."""
 
+from contextlib import suppress
 import os
 from pathlib import Path
 import tempfile
@@ -18,8 +19,8 @@ def atomic_write(path, data):
             handle.flush()
             os.fsync(handle.fileno())
         retry_file_operation(lambda: os.replace(name, path))
-    finally:
-        if name and os.path.exists(name):
-            retry_file_operation(lambda: os.unlink(name))
-
-
+    except BaseException:
+        if name is not None:
+            with suppress(OSError):
+                os.unlink(name)
+        raise

@@ -81,7 +81,9 @@ removes a file. On access denied (5) or sharing violation (32), the writer retri
 after 10, 20, 40, 80, 160, 230, 230 and 230 ms. This limits unnecessary write failures
 at a cost of at most one second of requested sleep per operation. OS calls and scheduling
 can add wall time. A handle released after 100 ms allows the fifth attempt at 150 ms
-to succeed. A persistent refusal returns the first OS error for a state file.
+to succeed. A persistent refusal returns the first OS error for a state file. After a failed
+publication, the writer makes one immediate attempt to remove its private temporary
+file. A cleanup refusal leaves that file on disk and preserves the publication error.
 
 A departing writer has already committed and released its ticket lock. If that ticket
 remains pinned after the retry budget, the writer returns success. A later writer

@@ -1422,3 +1422,34 @@ def test_open_windows_handles_during_publication_and_queue_cleanup(tmp_path):
         assert ticket.exists()
     with writes.admit(tmp_path, operation="reap dead ticket"):
         assert not ticket.exists()
+
+
+def test_failed_publication_preserves_error_when_temp_cleanup_is_refused(tmp_path, monkeypatch):
+    from howhard.files import atomic_write
+
+    path = tmp_path / "published"
+    path.write_bytes(b"old")
+    original = PermissionError("destination refused replacement")
+    original.winerror = 5
+    cleanup_calls = []
+
+    def refuse_replace(source, target):
+        raise original
+
+    def refuse_cleanup(name):
+        cleanup_calls.append(Path(name))
+        error = PermissionError("temporary file pinned")
+        error.winerror = 32
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        patch.setattr(time, "sleep", lambda _: None)
+        patch.setattr(os, "replace", refuse_replace)
+        patch.setattr(os, "unlink", refuse_cleanup)
+        with pytest.raises(PermissionError) as refused:
+            atomic_write(path, b"new")
+    assert refused.value is original
+    assert len(cleanup_calls) == 1
+    assert path.read_bytes() == b"old"
+    cleanup_calls[0].unlink()
