@@ -41,6 +41,7 @@ include = [
     "docs/**/*.md",
     "docs/**/*.py",
     "docs/**/*.txt",
+    "docs/assets/*.svg",
     "scripts/",
     "skills/**/*.md",
     "tests/**/*.py",

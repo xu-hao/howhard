@@ -14,7 +14,7 @@ same project fingerprint from the same files. CRLF line endings in project files
 alone, exactly as in 7.3.3; only Windows converts them to LF. When you upgrade or use both
 versions, note the following:
 
-- 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (about 6 seconds
+- 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (6 to 10 seconds
   for 3,000 receipts when measured on Linux).
 - On all platforms, a leading UTF-8 byte order mark is now dropped from configuration
   files, `--text-file` inputs and the `--body-file` of `memory add`, `edit` and `merge`.
@@ -49,11 +49,11 @@ versions, note the following:
   inside the disposable project and rejects dangling aliases after removal; `src/howhard/writes.py`
   serializes Windows ticket teardown (`unlock` -> `close` -> `unlink`) under a bounded
   `write-queue.lock` guard and tolerates transient Windows `STATUS_DELETE_PENDING`
-  races in `_live()` and `status()` while preserving fail-fast ACL error reporting;
-  `src/howhard/llm.py` uses binary UTF-8
-  pipes in `run_json` so non-UTF-8 locales and invalid byte sequences fail cleanly as
-  `LLMError`; `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
-  place of top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
+  races in `_live()` and `status()` while still reporting persistent permission errors;
+  `src/howhard/llm.py` uses binary pipes in `run_json`, so it decodes UTF-8 responses
+  independently of the locale and reports invalid UTF-8 as `LLMError`;
+  `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in place of
+  top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
   junctions, and honest POSIX-only guards. Expand `.github/workflows/test.yml` to run the
   full applicable test suite, real native locking/process-tree/path tests, build + clean
   installed wheel E2E CLI smoke, static plugin validation, and Sphinx `-W` on
@@ -104,13 +104,18 @@ versions, note the following:
   `fcntl.flock`; Windows uses `ctypes.WinDLL("kernel32", use_last_error=True)` with
   `LockFileEx`/`UnlockFileEx` on a non-overlapping sentinel byte (`0x7FFFFFFF`, length `1`)
   so live ticket metadata remains readable under mandatory byte-range locking, closes ticket
-  handles before unlinking with bounded retry on `ERROR_SHARING_VIOLATION` (`32`, failing
-  fast on `ERROR_ACCESS_DENIED` `5`), identifies stores for reentrancy by `(st_dev, st_ino)`
-  with Win32 extended-length prefix normalization, preserves active exceptions across cleanup
-  (wrapping clean-exit cleanup errors in `WriteDependencyError`), and preserves FIFO admission,
-  bounded waiting, cancellation, reentrancy, and crash release. Run locking tests on
-  `windows-latest` in `.github/workflows/test.yml` and document the design and limits in
-  `docs/locking.md`.
+  handles before unlinking, identifies stores for reentrancy by `(st_dev, st_ino)` with
+  Win32 extended-length prefix normalization, and preserves FIFO admission, bounded waiting,
+  cancellation, reentrancy, and crash release. Ticket removal retries `ERROR_ACCESS_DENIED`
+  (`5`) and `ERROR_SHARING_VIOLATION` (`32`) for up to 38 ms and then leaves the unlocked
+  ticket for a later writer to remove. After a successful write on Windows, an ordinary
+  cleanup error does not fail the call. Closing the handle releases a lock that could not
+  be unlocked, a refused ticket removal is left to a later writer, and other ticket cleanup
+  errors are reported on standard error. An interrupt during cleanup still reaches the
+  caller, and the write stays stored. A failed write raises its own error. On Linux and
+  macOS, a cleanup error after a successful write still raises `WriteDependencyError`,
+  although the write is already stored. Run locking tests on `windows-latest` in
+  `.github/workflows/test.yml` and document the design and limits in `docs/locking.md`.
 - Bump the package, native plugin manifests, and quickstart installation pointers to `7.4.0` (#249).
 
 ## 7.3.3 — 2026-12-23

@@ -1,13 +1,13 @@
 # howhard
 
-<img src="docs/assets/spiral.svg" alt="howhard spiral mark" width="160" height="160">
+<img src="https://raw.githubusercontent.com/xu-hao/howhard/main/docs/assets/spiral.svg" alt="howhard spiral mark" width="160" height="160">
 
 *How hard should the agent think?*
 
 [Read the documentation](https://howhard.readthedocs.io/en/latest/).
 
-Start with the [quickstart](docs/quickstart.md), or read the
-[technical report](docs/technical-report.md) for the credit-saving objective,
+Start with the [quickstart](https://howhard.readthedocs.io/en/latest/quickstart.html), or read the
+[technical report](https://howhard.readthedocs.io/en/latest/technical-report.html) for the credit-saving objective,
 learning equations, statistical assumptions and retrospective defect attribution.
 
 `howhard` chooses the model and reasoning effort for a task delegated to an AI
@@ -80,7 +80,7 @@ agy plugin list
 
 The plugin supplies the `howhard` routing and learning skill and the `attribute-failure`
 investigation skill. Backend and plugin updates are separate; the
-[native installation guide](docs/skills.md) covers scopes and lifecycle commands.
+[native installation guide](https://howhard.readthedocs.io/en/latest/skills.html) covers scopes and lifecycle commands.
 
 Ask your coordinating agent to use howhard on a real, authorized task before starting
 a worker:
@@ -91,10 +91,10 @@ a worker:
 
 Invoke the skill explicitly with `$howhard` or `/skills` in Codex,
 `/howhard:howhard` in Claude Code, or `/howhard` in Antigravity. To require it before
-delegation, add the [coordinating-agent instruction](docs/skills.md#require-howhard-before-delegation)
+delegation, add the [coordinating-agent instruction](https://howhard.readthedocs.io/en/latest/skills.html#require-howhard-before-delegation)
 to your project instructions. Plugin installation alone does not enforce worker launches.
 
-The [complete quickstart](docs/quickstart.md) walks through decision fields, feedback,
+The [complete quickstart](https://howhard.readthedocs.io/en/latest/quickstart.html) walks through decision fields, feedback,
 usage and memory learning. The host must support the chosen controls and a fresh context
 for the independent baseline; otherwise routing is unavailable. Unknown usage and prices
 stay unknown. Record actual executions rather than invented outcomes.
@@ -107,12 +107,12 @@ howhard memory list --json
 howhard report --json
 ```
 
-The [model and storage contracts](docs/reference.md), [semantic-memory guide](docs/semantic-memory.md)
-and [context contract](docs/context.md) describe the CLI/API and evidence boundaries.
-Evaluate routing quality with [genuine project work](docs/evaluation.md).
-External routing applications can [configure explicitly selected inventories](docs/configuration.md#inventories-for-external-routers)
+The [model and storage contracts](https://howhard.readthedocs.io/en/latest/reference.html), [semantic-memory guide](https://howhard.readthedocs.io/en/latest/semantic-memory.html)
+and [context contract](https://howhard.readthedocs.io/en/latest/context.html) describe the CLI/API and evidence boundaries.
+Evaluate routing quality with [genuine project work](https://howhard.readthedocs.io/en/latest/evaluation.html).
+External routing applications can [configure explicitly selected inventories](https://howhard.readthedocs.io/en/latest/configuration.html#inventories-for-external-routers)
 and use the Python or calling-agent interfaces to select models and share learning
 across providers in the same project store.
-Contributors use [isolated worktrees and the documentation-only exemption](docs/contributing.md).
+Contributors use [isolated worktrees and the documentation-only exemption](https://howhard.readthedocs.io/en/latest/contributing.html).
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](https://github.com/xu-hao/howhard/blob/main/LICENSE).

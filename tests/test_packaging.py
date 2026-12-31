@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -21,6 +22,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SNIPPET = "AGENTS.snippet.md"
 SDIST_INPUTS = ("pyproject.toml", "README.md", "LICENSE", SNIPPET, "docs/skills.md")
+LINK = re.compile(r"""\]\(\s*<?([^)\s>]+)|\b(?:src|href)\s*=\s*["']([^"']*)|^\s*\[[^\]\n]+\]:\s*<?([^\s>]+)"""
+                  r"""|^```\{(?:image|figure|include|literalinclude)\}\s+(\S+)""", re.MULTILINE)
+
+
+def link_targets(page):
+    return ["".join(groups) for groups in LINK.findall(page.read_text(encoding="utf-8"))]
 
 
 def isolated_environment(tmp_path, **values):
@@ -84,6 +91,30 @@ def unpacked_sdist(tmp_path, source):
     with tarfile.open(sdist) as archive:
         archive.extractall(unpacked, filter="data")
     return unpacked / sdist.name.removesuffix(".tar.gz")
+
+
+def test_readme_links_and_pictures_are_absolute():
+    """The README is the PyPI page too, where a relative link or picture leads nowhere."""
+    targets = link_targets(ROOT / "README.md")
+    assert targets
+    assert [target for target in targets if not target.startswith("https://")] == []
+
+
+def test_source_distribution_pages_link_only_to_files_it_ships(tmp_path):
+    if not (ROOT / ".git").exists():
+        pytest.skip("Copying the tracked files requires a Git checkout")
+    source = tmp_path / "tracked"
+    for name in run(tmp_path, "git", "ls-files", "-z", cwd=ROOT).stdout.rstrip("\0").split("\0"):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, source / name)
+    distribution = unpacked_sdist(tmp_path, source)
+    missing = []
+    for page in sorted(distribution.rglob("*.md")):
+        for target in link_targets(page):
+            path = target.partition("#")[0]
+            if path and not re.match(r"[a-z][a-z0-9+.-]*:", path) and not (page.parent / path).exists():
+                missing.append(f"{page.relative_to(distribution).as_posix()} -> {target}")
+    assert missing == []
 
 
 def test_source_distribution_ships_the_snippet(tmp_path):
