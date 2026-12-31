@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 7.4.0 — 2026-12-31
+
+This is the first release with native Windows support. You can route tasks and record
+outcomes from PowerShell without WSL. Share a store only on a local filesystem on one
+machine. If Windows denies Job Object assignment, a timeout stops only the direct child.
+A provider that stops reading a large input on Windows can delay the timeout.
+
+On Linux, 7.3.3 and 7.4.0 can read and write the same store concurrently without
+migration. Requests, receipts and inference caches remain compatible. Each version may
+rebuild the facts it caches from receipts. For a custom store, pass the same
+`--state-dir` to both versions because 7.3.3 ignores the new `HOWHARD_STATE_DIR` variable.
 
 - **Validate the installed routing and learning workflow on native Windows (#244).**
   Audit and harden repository scripts, runtime subprocess decoding, and tests for native
@@ -26,10 +36,10 @@
   inside the disposable project and rejects dangling aliases after removal; `src/howhard/writes.py`
   serializes Windows ticket teardown (`unlock` -> `close` -> `unlink`) under a bounded
   `write-queue.lock` guard and tolerates transient Windows `STATUS_DELETE_PENDING`
-  races in `_live()` and `status()` while preserving fail-fast ACL error reporting;
-  `src/howhard/llm.py` uses binary UTF-8
-  pipes in `run_json` so non-UTF-8 locales and invalid byte sequences fail cleanly as
-  `LLMError`; `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
+  races in `_live()` and `status()` while still reporting persistent permission errors.
+  `src/howhard/llm.py` uses binary pipes in `run_json` to decode UTF-8 responses
+  independently of the locale and report invalid UTF-8 as `LLMError`.
+  `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
   place of top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
   junctions, and honest POSIX-only guards. Expand `.github/workflows/test.yml` to run the
   full applicable test suite, real native locking/process-tree/path tests, build + clean
@@ -44,16 +54,18 @@
   `%TEMP%`, `%USERPROFILE%`), `\\?\` extended-length prefixes, UTF-8 Git common-directory
   discovery, `HOWHARD_STATE_DIR` overrides, `state.user_state_root()` /
   `state.scratch_roots()`, and directory-junction capture/retrieval exclusion while keeping
-  POSIX roots unchanged. Update `prototypes.canonical_task_text` to strip Windows temporary
-  and scratch paths (including spaces, Unicode, 8.3/long `%TEMP%` roots, and `\\?\` prefixes)
+  default POSIX roots unchanged. Update `prototypes.canonical_task_text` to strip Windows
+  scratch paths (including spaces, Unicode, 8.3/long `%TEMP%` roots, and `\\?\` prefixes)
   alongside POSIX `/var/tmp` and `/tmp` while preserving ordinary project and application
   paths. Guard `writes._store_key()` against `os.path.realpath` `OSError` and wrap pre-lock
   `Path.resolve()`, `current()`, and `Path.exists()` `OSError` failures across
   `writes.admit()`, `writes.status()`, `storage.reading()`, `storage.locked()`, and
   `state.check()` in `WriteDependencyError`. Harden Windows runtime I/O for missing
   `os.O_NONBLOCK` / binary `os.O_BINARY` usage spans, SQLite read-only extended/UNC URIs,
-  drive-relative `project.read` guards, explicit UTF-8 audit reads, UTF-8 BOM + CRLF inputs,
-  and non-UTF-8 (`cp1252`) console streams, and run native Windows path and state tests in CI.
+  drive-relative `project.read` guards, explicit UTF-8 audit reads and non-UTF-8 (`cp1252`)
+  console streams, and run native Windows path and state tests in CI. On all platforms,
+  accept a UTF-8 BOM in configuration and task text files and normalize CRLF line endings
+  in captured project text and `project.read` results.
 - **Terminate timed-out provider and skill-check process trees on native Windows (#242).**
   Extend `src/howhard/_os_compat.py` with `run_process_tree` / `make_process_tree_runner`
   and wire `src/howhard/llm.py` (`run_json`) and `scripts/check-skills.py` through it. POSIX
@@ -77,10 +89,10 @@
   fast on `ERROR_ACCESS_DENIED` `5`), identifies stores for reentrancy by `(st_dev, st_ino)`
   with Win32 extended-length prefix normalization, preserves active exceptions across cleanup
   (wrapping clean-exit cleanup errors in `WriteDependencyError`), and preserves FIFO admission,
-  bounded waiting, cancellation, reentrancy, and crash release. Add a focused
-  `windows-latest` locking job to `.github/workflows/test.yml` and document the design and
-  limits in `docs/locking.md`. Full native Windows support for subprocess teardown and path
-  normalization remains tracked separately under epic #240.
+  bounded waiting, cancellation, reentrancy, and crash release. Run locking tests on
+  `windows-latest` in `.github/workflows/test.yml` and document the design and limits in
+  `docs/locking.md`.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.4.0` (#249).
 
 ## 7.3.3 — 2026-12-23
 

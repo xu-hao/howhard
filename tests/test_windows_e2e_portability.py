@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -396,17 +397,18 @@ def test_isolated_cli_synthetic_e2e_import_route_record_and_learn(tmp_path):
     assert stats["runs"] == 1 and stats["outcomes"]["clean"] == 1
 
 
-def test_windows_docs_do_not_pin_pre_windows_v733_tag():
-    """Documented Windows PowerShell install recipes must not pin v7.3.3 (which imports fcntl)."""
-    for rel in ("README.md", "docs/quickstart.md"):
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        assert "```powershell" in text, f"{rel} is missing a PowerShell install block"
-        blocks = [chunk.split("```", 1)[0] for chunk in text.split("```powershell")[1:]]
-        install_blocks = [b for b in blocks if "pip install" in b]
-        assert install_blocks, f"{rel} PowerShell block has no pip install command"
-        for block in install_blocks:
-            assert "@v7.3.3" not in block, f"{rel} Windows PowerShell block still pins pre-Windows @v7.3.3"
-            assert "xu-hao/howhard.git@main" in block
+@pytest.mark.parametrize("rel", ["README.md", "docs/quickstart.md"])
+def test_windows_docs_install_tag_with_windows_support(rel):
+    """7.4.0 is the first release that runs on native Windows."""
+    text = (ROOT / rel).read_text(encoding="utf-8")
+    blocks = re.findall(r"^```powershell\n(.*?)^```", text, re.MULTILINE | re.DOTALL)
+    commands = [line.split("#", 1)[0] for block in blocks for line in block.splitlines()]
+    installs = [line for line in commands if "pip install" in line]
+    assert installs, f"{rel} has no PowerShell pip install command"
+    for line in installs:
+        tag = re.search(r"""xu-hao/howhard\.git@v([0-9]+)\.([0-9]+)\.([0-9]+)(?=["'\s]|$)""", line)
+        assert tag, f"{rel} must install a tagged howhard release: {line}"
+        assert tuple(map(int, tag.groups())) >= (7, 4, 0), f"{rel} predates Windows support: {line}"
 
 
 def test_verify_wheel_rejects_drive_qualified_duplicates_and_case_collisions(tmp_path):
