@@ -98,14 +98,14 @@ contain historical data missing from the live logs. Their archived copies
 stay self-contained, and even noncanonical whitespace variants retain their
 exact byte sequences.
 
-In the cleanup plan, let {math}`C_{mathrm{old}}` be the number of compressed
-bytes in the payloads selected for replacement, {math}`C_{mathrm{new}}` the
+In the cleanup plan, let {math}`C_{\mathrm{old}}` be the number of compressed
+bytes in the payloads selected for replacement, {math}`C_{\mathrm{new}}` the
 number in their packed replacements, and {math}`A` the number in newly archived
 entries. The logical BLOB saving is computed exactly by encoding the same data
 in the dry run.
 
 ```{math}
-S = C_{mathrm{old}} - C_{mathrm{new}} - A
+S = C_{\mathrm{old}} - C_{\mathrm{new}} - A
 ```
 
 Packing is worthwhile when {math}`S>0`. SQLite uses fixed-size *pages* for the
