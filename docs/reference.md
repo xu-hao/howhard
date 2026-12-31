@@ -1535,7 +1535,9 @@ behind the host's caught share (`learned_state.caught_record`), the record on ot
 tasks behind the corrected prediction (`learned_state.prediction`), or any other field
 of the frozen request. A complete v8 request can finish from its original ID.
 Its subsequent stages keep the v8 logical shape and share historical content in
-the archive. Requests in unsupported formats must be
+the archive. Upgrade every client sharing a store to 7.5.0 before new writes:
+older clients cannot read the new v9 requests or receipts stored with shared history.
+Requests in unsupported formats must be
 prepared again. A receipt labelled `howhard-decision-v11` whose shape differs from the frozen one,
 including one without its `request_snapshot`, is refused by the checks of its fields.
 
