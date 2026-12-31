@@ -16,7 +16,8 @@ from .memory import MemoryStore
 from .llm import LLMError, resolve
 from . import semantic
 
-REQUEST_FORMAT = "howhard-agent-request-v8"
+REQUEST_FORMAT = "howhard-agent-request-v9"
+LEGACY_REQUEST_FORMAT = "howhard-agent-request-v8"
 # The frozen shape of a prepared request. A request is readable only in this shape: one that
 # an earlier build prepared without a part is refused with the part's name, and nothing
 # completes it.
@@ -272,7 +273,7 @@ class Engine:
                                                                  host=bundle["host"])
                     bundle["payload"] = payload
                 pending = self._advance(bundle, response, seed=seed, usage=usage, select=select,
-                                        initial_payload=initial_payload)
+                                        initial_payload=initial_payload, request_id=pending["request_id"])
             except StaleRequest as exc:
                 exc.request_id = pending["request_id"]
                 raise
@@ -329,7 +330,8 @@ class Engine:
             local_response = {mem_field: [], "reason": "Materialized prototype baseline; no active semantic memories."}
             local_usage = {"backend": "prototype-materialized", "seconds": 0.0, "cost_usd": 0.0,
                            "calls": [], "cached": True, "call_seconds": 0.0, "call_cost_usd": 0.0}
-            pending = self._advance(current_bundle, local_response, seed=seed, usage=local_usage)
+            pending = self._advance(current_bundle, local_response, seed=seed, usage=local_usage,
+                                    request_id=pending["request_id"])
         if "decision_id" in pending:
             self._decision_event(pending, task_type, started)
         return {**pending, "project_description": notice}
@@ -351,15 +353,20 @@ class Engine:
                                    "capability_observations": observed, "caught_record": caught,
                                    "prediction": prediction.collect(reader, bundle, candidates)}
 
-    def _save_request(self, bundle, *, validate=True):
-        from .request_state import extend
+    def _save_request(self, bundle, *, validate=True, source_request_id=None):
+        from .request_state import extend, references
         extend(self, bundle)
-        request_id = digest(bundle)
+        legacy = bundle["format"] == LEGACY_REQUEST_FORMAT
+        # An earlier build may have captured data that the current store no longer
+        # contains. Its continuation must keep the complete original snapshot.
+        frozen = bundle if legacy else {**bundle, "read_state": references(bundle),
+                                        "snapshot": {"digest": digest(bundle["snapshot"])}}
+        request_id = digest(frozen)
         with storage.locked(self.config, operation="request commit"):
             if validate:
-                self._check_request(bundle)
+                self._check_request(bundle, request_id=source_request_id)
             from .payload_store import put
-            put(self.config, "requests", request_id, canonical(bundle) + b"\n")
+            put(self.config, "requests", request_id, canonical(frozen) + b"\n", archive=legacy)
             from .receipt_facts import keep
             keep(self)
         return {"request_id": request_id, "host": bundle["host"], "stage": bundle["stage"],
@@ -368,9 +375,11 @@ class Engine:
                 "baseline_request": semantic.baseline_request(bundle["payload"])}
 
     def _load_request(self, request_id):
-        self.refresh()
         import json
         import re
+        from .state import check
+
+        check(self.config)
         if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{64}", request_id):
             raise HowHardError("request_id: expected SHA-256 request ID")
         from .payload_store import get
@@ -381,7 +390,8 @@ class Engine:
             bundle = json.loads(blob)
         except (ValueError, UnicodeError) as exc:
             raise HowHardError("request_id: unavailable or invalid agent request") from exc
-        if not isinstance(bundle, dict) or digest(bundle) != request_id or bundle.get("format") != REQUEST_FORMAT:
+        if (not isinstance(bundle, dict) or digest(bundle) != request_id
+                or bundle.get("format") not in (REQUEST_FORMAT, LEGACY_REQUEST_FORMAT)):
             raise HowHardError("request_id: request integrity or format mismatch; run `howhard context` again")
         frozen_request(bundle)
         if not _os_compat.same_path_text(bundle["project_root"], self.config.project_root):
@@ -389,15 +399,24 @@ class Engine:
         from .native import host_name
         host_name(bundle["host"])
         with storage.reading(self.config):
-            self._check_request(bundle)
+            from .request_state import configuration, restore
+            self.refresh()
+            if bundle["format"] == REQUEST_FORMAT:
+                # A changed configuration can affect reconstruction itself. Report it before
+                # using that configuration to verify the frozen data.
+                if configuration(self.config) != bundle["dependencies"]["configuration"]:
+                    self._check_request(bundle, refresh=False, request_id=request_id)
+                bundle = restore(self, bundle)
+            self._check_request(bundle, refresh=False, request_id=request_id)
         return bundle
 
-    def _check_request(self, bundle):
+    def _check_request(self, bundle, *, refresh=True, request_id=None):
         from .request_state import changes, StaleRequest
-        self.refresh()
+        if refresh:
+            self.refresh()
         changed = changes(self, bundle)
         if changed:
-            raise StaleRequest(changed, bundle)
+            raise StaleRequest(changed, bundle, request_id)
 
     def _refresh_stale(self, error, request_id=None):
         from .request_state import StaleRequest
@@ -434,7 +453,7 @@ class Engine:
         for query in queries:
             result = semantic.tool(reader, query, project_snapshot=bundle["payload"]["context"]["project_context"])
             bundle["payload"]["retrieval"].append({"request": query, "result": result})
-        return self._save_request(bundle)
+        return self._save_request(bundle, source_request_id=request_id)
 
     def decide(self, request_id, response, *, seed=None):
         started = time.monotonic()
@@ -451,9 +470,9 @@ class Engine:
     def _decide(self, request_id, response, *, seed=None):
         if seed is not None and (type(seed) is not int or seed < 0):
             raise HowHardError("seed: expected non-negative integer")
-        return self._advance(self._load_request(request_id), response, seed=seed)
+        return self._advance(self._load_request(request_id), response, seed=seed, request_id=request_id)
 
-    def _forecast_request(self, bundle, requested):
+    def _forecast_request(self, bundle, requested, *, request_id=None):
         from copy import deepcopy
         from . import prototypes
         from .capability import cell_key
@@ -468,9 +487,10 @@ class Engine:
         band = self._prepared(p["task_type"], p["risk_class"], p["context"]["task_text"], p["context"]["project_context"], inventory)
         bundle["payload"]["cost_policy"] = band[0]["cost_policy"]
         prototypes.prepare_stage2(reader, bundle)
-        return self._save_request(bundle)
+        return self._save_request(bundle, source_request_id=request_id)
 
-    def _advance(self, bundle, response, *, seed=None, usage=None, select=True, initial_payload=None):
+    def _advance(self, bundle, response, *, seed=None, usage=None, select=True, initial_payload=None,
+                 request_id=None):
         from copy import deepcopy
         from . import capability, prototypes
         payload, snapshot = bundle["payload"], bundle["snapshot"]
@@ -483,7 +503,7 @@ class Engine:
             usage = {"backend": "calling-agent", "seconds": 0., "cost_usd": None, "calls": [],
                      "cached": False, "call_seconds": 0., "call_cost_usd": None}
         with storage.reading(self.config):
-            self._check_request(bundle)
+            self._check_request(bundle, request_id=request_id)
         if bundle["stage"] == "filter":
             covered_priors = (
                 bundle["prototype_state"].get("stage1_covered_priors")
@@ -503,7 +523,7 @@ class Engine:
                 prototypes.record_stage1_baseline(self, bundle, response["filter"])
             bundle["capability"] = state
             # The core, the reserved cells and the band cells that took unfilled slots get the first forecasts.
-            return self._forecast_request(bundle, set(capability.forecast_cells(state)))
+            return self._forecast_request(bundle, set(capability.forecast_cells(state)), request_id=request_id)
         if "no_memory_forecasts" not in source_payload:
             unseen_pairs = {(c["family"], c["effort"]) for c in source_payload.get("unseen_cells", source_payload["cells"])}
             new_rows = [r for r in response["forecasts"] if (r["family"], r["effort"]) in unseen_pairs]
@@ -547,7 +567,7 @@ class Engine:
             state["widening"].append({"round": len(state["widening"])+1, "cells": [next_cell], "trigger": capability.WIDENING_TRIGGER})
             bundle["capability"] = state
             bundle["forecast_state"] = {"response": combined, "cells": combined_payload["cells"], "usage": usage}
-            return self._forecast_request(bundle, {next_cell})
+            return self._forecast_request(bundle, {next_cell}, request_id=request_id)
         state["widening_stop"] = "pickable" if pickable else "forecast-budget" if len(forecasted) >= state["policy"]["max_forecast_cells"] else "round-limit" if stronger else "exhausted"
         prepared[0]["capability"] = state
         prepared[0]["request_snapshot"] = {"weights_policy": "snapshot", "dependencies": deepcopy(bundle["dependencies"]),
@@ -567,7 +587,7 @@ class Engine:
         chosen = next(c for c in state["cells"] if (c["model"], c["effort"]) == (result["chosen"]["model"], result["chosen"]["effort"]))
         result["capability"]["executed"] = {k: chosen[k] for k in ("key", "classification", "position", "P_clear")}
         with storage.locked(self.config, operation="decision commit"):
-            self._check_request(bundle)
+            self._check_request(bundle, request_id=request_id)
             result["decision_id"] = decisions.save(self.config, result)
         return result
 

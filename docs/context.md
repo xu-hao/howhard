@@ -148,7 +148,9 @@ inventory. The filter states each cell's probability of clearing the task, and t
 task-specific order is recomputed from those values for each decision. Submitting the
 filter to `decide` returns a new request ID for calibrated forecasts over the fit band.
 Both stages keep the original task and project snapshot and independently reject stale
-evidence or memory. Retrieval and each stronger-only widening round also return bound
+evidence or memory. The stored request refers to its ordered raw runs and exact memory
+versions, so it can replay the same snapshot after new runs, unrelated edits or a
+journal flush. Retrieval and each stronger-only widening round also return bound
 request IDs. Follow the returned `stage` until a `decision_id`
 is produced. Neither clean baseline includes earlier execution evidence or memories.
 

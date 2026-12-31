@@ -26,6 +26,7 @@ number may restart after the queue empties; the random ticket suffix distinguish
 | Memory operations / learning | Recheck current evidence, event key, expected revision/version, then commit the SQLite transaction |
 | Retrieval / inference caches | Serialize howhard-owned SQLite cache transactions and atomic response-cache publication |
 | `flush` | Validate, append/fsync, then truncate/fsync under one turn |
+| `cleanup-payloads` | Plan, verify space, commit shared history packing and reclaim SQLite pages under one explicit maintenance turn |
 | Refined constants after `observe` / `flush` | Score the record from one snapshot outside admission; in one turn, drop the result if the cached one covers more scored runs, else replace `refined-constants.json` atomically |
 | `scripts/migrate-payloads.py` | Offline utility only (never invoked by runtime commands): commit and verify bounded SQLite batches under store write admission before unlinking pre-4.0 loose request and decision JSON |
 
@@ -120,7 +121,9 @@ lock and FIFO write turn. Writers may continue while preparation runs; their com
 preparation itself to fail as stale. A dependency changed during preparation is checked
 when the resulting request is used.
 
-Prepared requests persist the read snapshot and a dependency manifest. It contains exact
+Prepared requests persist ordered references to the raw runs and authored memory
+versions they read. The request keeps its captured order after `flush`, including
+when runs move ahead of a secondary log. A separate dependency manifest contains exact
 content/active versions of surfaced memories, effective-row digests of surfaced evidence
 (including execution experts and every scored evidence candidate), and the bound configuration digest.
 Dependencies accumulate across filtering, extra retrieval, forecasting and widening.
@@ -130,6 +133,12 @@ and unrelated learning commits leave the request valid. Amendments or usage corr
 to a surfaced execution invalidate it when its effective contents change.
 A published {ref}`refinement <refined-constants>` that moves a constant changes the bound
 configuration digest, so a request prepared before it is refused as stale.
+
+When a referenced run or memory version is missing or changed on disk, replay fails
+with its ID and the memory version where applicable. The CLI returns
+`code: "frozen_reference"` under `error` on stderr with `--json`, and the Python API
+raises `FrozenReferenceError`. Recovery requires the original data or a newly prepared
+request. See the [frozen history report](frozen-history.md) for the integrity checks.
 
 The weight policy is **snapshot**. Both readers use the captured belief/expert scores,
 evidence counts and the scored evidence candidates, with their similarity and age factors, throughout the workflow.

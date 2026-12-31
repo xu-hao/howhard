@@ -5,7 +5,7 @@ import json
 import secrets
 import sqlite3
 
-from .validation import HowHardError, keys, text
+from .validation import FrozenReferenceError, HowHardError, keys, text
 
 
 def strings(value, where):
@@ -99,12 +99,52 @@ class MemoryStore:
         version = current["version"] if version is None else version
         if type(version) is not int or version < 1:
             raise HowHardError("memory.version: expected positive integer")
+        entry = MemoryStore._entry(db, memory_id, version, bool(current["active"]))
+        if entry is None:
+            raise HowHardError(f"memory.version: unknown version {version} for {memory_id}")
+        return entry
+
+    @staticmethod
+    def _entry(db, memory_id, version, active):
         row = db.execute("SELECT * FROM versions WHERE id = ? AND version = ?", (memory_id, version)).fetchone()
         if row is None:
-            raise HowHardError(f"memory.version: unknown version {version} for {memory_id}")
-        return {"id": memory_id, "version": version, "active": bool(current["active"]),
+            return None
+        return {"id": memory_id, "version": version, "active": active,
                 "title": row["title"], "body": row["body"], "scope": row["scope"],
                 "evidence_ids": json.loads(row["evidence"]), "parents": json.loads(row["parents"])}
+
+    def frozen_versions(self, references):
+        """Read exact historical content under the caller's shared store lock."""
+        from ._os_compat import sqlite_ro_uri
+        from .context import digest
+
+        if not references:
+            return []
+        first = references[0]
+        if not self.path.is_file():
+            raise FrozenReferenceError("memory", first["id"], "missing", version=first["version"])
+        try:
+            db = sqlite3.connect(sqlite_ro_uri(self.path), uri=True, timeout=0)
+        except sqlite3.Error as exc:
+            raise FrozenReferenceError("memory", first["id"], "unreadable", version=first["version"]) from exc
+        db.row_factory = sqlite3.Row
+        try:
+            result = []
+            for ref in references:
+                memory_id, version = ref["id"], ref["version"]
+                try:
+                    entry = self._entry(db, memory_id, version, ref["active"])
+                    actual = digest(entry)
+                except (TypeError, ValueError, sqlite3.Error) as exc:
+                    raise FrozenReferenceError("memory", memory_id, "unreadable", version=version) from exc
+                if entry is None:
+                    raise FrozenReferenceError("memory", memory_id, "missing", version=version)
+                if actual != ref["digest"]:
+                    raise FrozenReferenceError("memory", memory_id, "changed", version=version)
+                result.append(entry)
+            return result
+        finally:
+            db.close()
 
     def read(self, memory_id, *, version=None):
         with self._db() as db:

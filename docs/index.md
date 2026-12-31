@@ -54,6 +54,8 @@ each method and its operational boundaries in detail.
   `LockFileEx` design, sentinel byte-range locking, error classification and limits.
 - [Cross-platform process-tree teardown](process-trees.md) — POSIX process groups vs
   Win32 Job Objects, suspended creation-time assignment, pipe EOF safety and limits.
+- [Frozen history](frozen-history.md) — ordered request references, receipt packing
+  and explicit SQLite compaction.
 
 ```{toctree}
 :hidden:
@@ -67,6 +69,7 @@ evaluation
 rule-benchmark
 locking
 process-trees
+frozen-history
 ```
 
 ## Reference

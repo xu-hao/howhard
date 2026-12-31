@@ -1513,7 +1513,8 @@ relative to the `howhard` package.
 | Reader prompt of a receipt | `semantic.PROMPT_VERSION` | `semantic-reader-v8` |
 | Interval kind of a receipt | `semantic.INTERVAL_KIND` | `log-odds-grid` |
 | Capability state of a receipt | `capability.FORMAT` | `howhard-capability-v7` |
-| Prepared request | `engine.REQUEST_FORMAT` | `howhard-agent-request-v8` |
+| Prepared request | `engine.REQUEST_FORMAT` | `howhard-agent-request-v9` |
+| Prepared request with inline history | `engine.LEGACY_REQUEST_FORMAT` | `howhard-agent-request-v8` |
 | Project snapshot | `context.PROJECT_FORMAT` | `howhard-project-v1` |
 | Context encoder | `context.FORMAT` | `howhard-context-v1` |
 | Native registry | `native.FORMAT` | `howhard-native-v1` |
@@ -1525,9 +1526,10 @@ that lacks a part is refused with a message that names the part and says to run
 `howhard context` again: the agent label on each scored candidate run, the failed runs
 behind the host's caught share (`learned_state.caught_record`), the record on other
 tasks behind the corrected prediction (`learned_state.prediction`), or any other field
-of the frozen request. Nothing completes or migrates such a request; prepared requests
-are short-lived, so prepare a new one. A request of another format is refused the same
-way. A receipt labelled `howhard-decision-v11` whose shape differs from the frozen one,
+of the frozen request. A complete v8 request can finish from its original ID.
+Its subsequent stages keep the v8 logical shape and share historical content in
+the archive. Requests in unsupported formats must be
+prepared again. A receipt labelled `howhard-decision-v11` whose shape differs from the frozen one,
 including one without its `request_snapshot`, is refused by the checks of its fields.
 
 The semantic format and reader prompt live in the packaged `data/semantic.toml`, and
@@ -1691,9 +1693,19 @@ to each child. The timely statistic in `stats_json` compares a clean run's activ
 with the forecast stored by the run's own host, which is the host named in the run's
 decision receipt, or the unnamed host for a run with no receipt or an unnamed one; with
 no such forecast the run has no overrun discount.
-Each request or decision row retains the complete original JSON byte sequence in a zstd-compressed `payload`
-BLOB; the SHA-256 `request_id` or `decision_id` remains the digest of the parsed JSON
-value. No semantic forecast, legacy receipt field, or reproducibility input is omitted.
+Payloads are zstd-compressed. In a v9 request the ordered read manifest contains each
+raw run ID and digest, each authored memory ID, content version, active flag and
+digest, and the captured memory revision. Run content comes from the configured logs
+and journal. Authored content comes from immutable versions in `memory.sqlite3`.
+The request ID hashes the entire canonical request including these references and a
+digest of the reconstructed semantic memory snapshot. Execution memories are derived
+from the captured effective rows in the recorded order.
+
+A decision receipt keeps its complete logical JSON, including the semantic memories
+that accompany its forecasts. The storage layer shares copies of those immutable
+entries by digest in `archived_history` and restores them on load. Neither the current
+run logs nor the live memory database is needed to restore a stored receipt or export
+it as ordinary JSON. A decision's SHA-256 ID still hashes the complete parsed receipt.
 If two bytewise JSON variants have the same content ID, the prior exact bytes remain
 in `payload_variants` when the main row takes the migrated bytes.
 The `decisions` table also stores uncompressed `created_at`, `chosen`,
@@ -1743,6 +1755,29 @@ batches under normal write admission, verifies pre- and post-commit round-trip
 decompression before unlinking each loose file, leaves unverified files untouched on
 error, and removes drained legacy directories. External receipt files and
 `--save-decision PATH` continue to use ordinary JSON files.
+
+### Compact existing payloads
+
+```sh
+howhard cleanup-payloads --dry-run --json
+howhard cleanup-payloads --json
+```
+
+Run this explicit command with the same `--config` or `--state-dir` as the other
+store commands. It packs repeated history in canonical older requests and decisions,
+including canonical byte variants, into the shared archive. It retains all requests,
+decisions, variants, run logs and memory versions. Noncanonical byte sequences remain
+as stored and are counted in `byte_variants_kept`. Unsupported request formats remain
+subject to the frozen-format rules.
+
+The dry run counts candidate payload rewrites and reports the net compressed payload
+bytes saved, estimated file bytes reclaimed and the free disk budget in bytes. It
+leaves the payload database unchanged. The real run checks available space under
+the write turn, commits the archive and rewritten payloads together, then asks SQLite
+to reclaim unused pages. `file_bytes_reclaimed` reports the measured change after that
+step. If interrupted after the transaction commits, the store remains readable.
+Rerun cleanup to reclaim any free pages left in the database. The
+[frozen history report](frozen-history.md) describes the size and disk estimates.
 
 (inference-cache)=
 ## Inference cache and current interfaces

@@ -5,15 +5,15 @@ import re
 
 from . import storage
 from .context import digest
-from .validation import HowHardError, keys
+from .validation import FrozenReferenceError, HowHardError, keys, text
 
 
 class StaleRequest(HowHardError):
     """A surfaced input changed; forecasts must be reconsidered explicitly."""
 
-    def __init__(self, changes, bundle):
+    def __init__(self, changes, bundle, request_id=None):
         self.changes, self.bundle = changes, bundle
-        self.request_id = digest(bundle)
+        self.request_id = request_id or digest(bundle)
         self.refreshed_request = None
         self.refresh_error = None
         self.audit_error = None
@@ -117,6 +117,72 @@ def capture(engine):
         return view(engine, state), state
 
 
+def references(bundle):
+    """Represent the frozen history without copying its rows or memory bodies."""
+    state = bundle["read_state"]
+    return {
+        "raw_rows": [{"id": row["id"], "digest": digest(row)} for row in state["raw_rows"]],
+        "memory": {
+            "revision": state["memory"]["revision"],
+            "memories": [{**{key: entry[key] for key in ("id", "version", "active")},
+                          "digest": digest(entry)} for entry in state["memory"]["memories"]],
+        },
+    }
+
+
+def restore(engine, bundle):
+    """Verify the ordered references against a fresh, consistent store read."""
+    from .semantic import execution_memory
+
+    def validate_refs(items, kind, fields):
+        if not isinstance(items, list):
+            raise HowHardError(f"request.read_state: expected ordered {kind} references")
+        seen = set()
+        for ref in items:
+            keys(ref, fields, where=f"request {kind} reference")
+            identifier = text(ref["id"], f"request {kind} reference.id")
+            if identifier in seen or not isinstance(ref["digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", ref["digest"]):
+                raise HowHardError(f"request {kind} reference: invalid or duplicate reference for {identifier!r}")
+            seen.add(identifier)
+
+    state = bundle["read_state"]
+    keys(state, ["raw_rows", "memory"], where="request.read_state")
+    expected_rows = state["raw_rows"]
+    validate_refs(expected_rows, "run", ["id", "digest"])
+    memory = state["memory"]
+    keys(memory, ["revision", "memories"], where="request.read_state.memory")
+    expected_memories = memory["memories"]
+    validate_refs(expected_memories, "memory", ["id", "version", "active", "digest"])
+    if type(memory["revision"]) is not int or memory["revision"] < 0:
+        raise HowHardError("request.read_state.memory: expected a nonnegative revision")
+    for ref in expected_memories:
+        if type(ref["version"]) is not int or ref["version"] < 1 or type(ref["active"]) is not bool:
+            raise HowHardError(f"request memory reference: invalid version or status for {ref['id']!r}")
+
+    by_id = {row["id"]: row for row in engine.raw_rows}
+    raw_rows = []
+    received = set()
+    for ref in expected_rows:
+        row = by_id.get(ref["id"])
+        if row is None:
+            raise FrozenReferenceError("run", ref["id"], "missing")
+        if digest(row) != ref["digest"]:
+            raise FrozenReferenceError("run", ref["id"], "changed")
+        if row["amends"] is not None and row["amends"] not in received:
+            raise FrozenReferenceError("run", row["amends"], "missing from its captured amendment order")
+        raw_rows.append(row)
+        received.add(row["id"])
+
+    memories = engine.memory.frozen_versions(expected_memories)
+    snapshot = {"revision": memory["revision"], "memories": [m for m in memories if m["active"]]}
+    snapshot["memories"].extend(execution_memory(row) for row in storage.effective_rows(engine.config, raw_rows))
+    if bundle["snapshot"] != {"digest": digest(snapshot)}:
+        raise HowHardError("request.snapshot: reconstructed semantic history differs; run `howhard context` again")
+    return {**bundle, "read_state": {"raw_rows": raw_rows,
+                                    "memory": {"revision": memory["revision"], "memories": memories}},
+            "snapshot": snapshot}
+
+
 def extend(engine, bundle):
     """Union surfaced dependencies across every stage, using the pinned values."""
     if 'read_state' not in bundle:
@@ -125,6 +191,7 @@ def extend(engine, bundle):
     sources = view(engine, state)
     memories = {m['id']: m for m in state['memory']['memories']}
     rows = {r['id']: r for r in sources.rows}
+    raw = {r['id']: r for r in state['raw_rows']}
     manifest = bundle.setdefault('dependencies', {'configuration': configuration(engine.config),
                                                 'memories': {}, 'evidence': {}})
 
@@ -138,7 +205,6 @@ def extend(engine, bundle):
 
     def evidence(id):
         # evidence.read may name an amendment; bind its effective original.
-        raw = {r['id']: r for r in state['raw_rows']}
         while id in raw and raw[id]['amends'] is not None:
             id = raw[id]['amends']
         if id in rows:
@@ -177,7 +243,14 @@ def changes(engine, bundle):
                            'new_version': new['version'] if new else None,
                            'old_active': old['active'], 'new_active': new['active'] if new else None,
                            'old_digest': old['digest'], 'new_digest': digest(new) if new else None})
-    rows = {r['id']: r for r in engine.rows}
+    rows = {}
+    if manifest['evidence']:
+        # Flush can move runs earlier than a secondary log. Preserve the captured order of
+        # existing amendments and apply newly appended rows after them when checking for changes.
+        pinned = {r['id']: pos for pos, r in enumerate(bundle['read_state']['raw_rows'])}
+        ordered = sorted(engine.raw_rows, key=lambda r: pinned.get(r['id'], len(pinned)))
+        rows = {r['id']: r for r in (engine.rows if ordered == engine.raw_rows
+                                      else storage.effective_rows(engine.config, ordered))}
     for id, old in manifest['evidence'].items():
         new = digest(rows[id]) if id in rows else None
         if old != new:

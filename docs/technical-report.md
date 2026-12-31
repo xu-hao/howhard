@@ -85,6 +85,9 @@ the re-estimation of constants (12). Section 13 covers amendments after a defect
 found, section 14 the operational boundaries, section 15 the evaluation protocol and
 section 16 the statistical assumptions and limits.
 
+The [frozen history report](frozen-history.md) derives how the backend stores and
+verifies the exact run and memory inputs used across these stages.
+
 ## 2 Related work
 
 Routing queries among language models to save cost is an active line of work, and
