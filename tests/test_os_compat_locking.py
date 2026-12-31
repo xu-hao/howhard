@@ -1,6 +1,6 @@
 """Cross-platform locking tests for the stdlib OS-compatibility seam (#241)."""
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import ctypes
 import errno
 import json
@@ -783,7 +783,7 @@ def test_store_key_handles_os_stat_permission_error(tmp_path, monkeypatch):
         (False, "unlink"),
     ],
 )
-def test_cleanup_errors_preserve_active_exception_and_wrap_clean_exit(tmp_path, monkeypatch, close_before_unlink, fault):
+def test_cleanup_errors_preserve_body_outcome(tmp_path, monkeypatch, capsys, close_before_unlink, fault):
     from howhard import _os_compat
 
     class FakeLocker:
@@ -844,11 +844,15 @@ def test_cleanup_errors_preserve_active_exception_and_wrap_clean_exit(tmp_path, 
             arm["on"] = True
             raise RuntimeError("body boom")
 
-    # Clean exit with cleanup failure must raise WriteDependencyError (never raw OSError).
+    capsys.readouterr()
     arm["on"] = False
-    with pytest.raises(WriteDependencyError, match=f"{fault} boom"):
+    with nullcontext() if close_before_unlink else pytest.raises(WriteDependencyError, match=f"{fault} boom"):
         with writes.admit(store, operation="wrap-clean"):
             arm["on"] = True
+    if close_before_unlink:
+        notice, = capsys.readouterr().err.splitlines()
+        assert f"{fault} boom" in notice
+        assert "may wait" in notice
 
 
 def test_multiprocess_shared_and_exclusive_file_locks(tmp_path):
