@@ -892,3 +892,11 @@ def test_posix_capture_and_read_preserve_carriage_returns(tmp_path):
     assert "Rainforest" in project_description(snapshot)
     result = semantic.tool(engine, {"tool": "project.read", "path": "README.rst"})
     assert result["text"] == "Rainforest monitoring measures rainfall.\r\n"
+
+
+def test_reused_configuration_honors_changed_journal(tmp_path):
+    config = Engine(directory=tmp_path, journal_path=tmp_path / "first.jsonl").config
+    config.data["journal"] = "second.jsonl"
+    engine = Engine(config)
+    _, blobs = storage.snapshot(engine.config)
+    assert blobs[-1][0] == tmp_path / "second.jsonl"

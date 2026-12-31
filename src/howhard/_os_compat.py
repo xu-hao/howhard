@@ -32,6 +32,7 @@ ERROR_LOCK_VIOLATION = 33
 ERROR_NOT_LOCKED = 158
 
 INVALID_HANDLES = (None, 0, -1, 0xFFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF)
+TICKET_UNLINK_DELAYS = (0.001, 0.002, 0.005, 0.010, 0.020)
 FILE_RETRY_DELAYS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.23, 0.23, 0.23)
 
 
@@ -234,7 +235,7 @@ def retry_file_operation(action, *, is_win32=None, sleep=None, retry_delays=FILE
             pause(delay)
 
 
-def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=FILE_RETRY_DELAYS):
+def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=TICKET_UNLINK_DELAYS):
     """Defer a pinned, unlocked queue ticket to a later reaper."""
     path = Path(path)
     try:

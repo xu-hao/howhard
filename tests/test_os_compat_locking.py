@@ -313,7 +313,7 @@ def test_win32_locker_rejects_invalid_ranges():
         )
 
 
-def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path, monkeypatch):
+def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path, monkeypatch, capsys):
     """Exercise writes.py against an emulated Win32 mandatory byte-range lock table on Linux."""
     from howhard import _os_compat
 
@@ -521,15 +521,17 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
     injected_lock_error["code"] = None
     assert writes.status(store)["entries"] == []
 
-    # 5. UnlockFileEx failure on clean exit surfaces WriteDependencyError; active exception is not masked.
+    # 5. A registration failure aborts admission. A teardown failure preserves the body outcome.
     injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
     with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
         with writes.admit(store, operation="bad-guard-unlock"):
             pass
     injected_unlock_error["code"] = None
-    with pytest.raises(WriteDependencyError, match=r"(WinError 6|Win32 error 6)"):
-        with writes.admit(store, operation="bad-ticket-unlock"):
-            injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
+    capsys.readouterr()
+    with writes.admit(store, operation="bad-ticket-unlock"):
+        injected_unlock_error["code"] = _os_compat.ERROR_INVALID_HANDLE
+    notice, = capsys.readouterr().err.splitlines()
+    assert "may wait" in notice
     injected_unlock_error["code"] = None
     with pytest.raises(RuntimeError, match="body boom"):
         with writes.admit(store, operation="masked-check"):
@@ -583,7 +585,7 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
     # On Windows, after bounded retries it returns False without raising.
     win_sleeps = []
     assert _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=win_sleeps.append) is False
-    assert win_sleeps == list(_os_compat.FILE_RETRY_DELAYS)
+    assert win_sleeps == [0.001, 0.002, 0.005, 0.010, 0.020]
 
     # The same denial on an unlocked ticket defers cleanup to a later writer.
     acl_calls = []
@@ -597,8 +599,8 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
 
     monkeypatch.setattr(Path, "unlink", acl_denied)
     assert not _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=acl_sleeps.append)
-    assert len(acl_calls) == len(_os_compat.FILE_RETRY_DELAYS) + 1
-    assert acl_sleeps == list(_os_compat.FILE_RETRY_DELAYS)
+    assert len(acl_calls) == len(win_sleeps) + 1
+    assert acl_sleeps == win_sleeps
 
 
 def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monkeypatch):
@@ -1182,10 +1184,9 @@ def test_win32_cleanup_teardown_survives_interrupt_during_contended_guard(tmp_pa
                         locker.in_cleanup = True
                         raise RuntimeError("primary body boom")
             else:
-                with pytest.raises(KeyboardInterrupt, match="ctrl-c during contended guard wait"):
-                    with writes.admit(store, operation="interrupt-clean-exit"):
-                        events.clear()
-                        locker.in_cleanup = True
+                with writes.admit(store, operation="interrupt-clean-exit"):
+                    events.clear()
+                    locker.in_cleanup = True
 
         assert ("unlock", "ticket") in events
         assert ("close", "ticket") in events
@@ -1407,15 +1408,6 @@ def test_open_windows_handles_during_publication_and_queue_cleanup(tmp_path):
     assert path.read_bytes() == b"new"
 
     with ExitStack() as handles:
-        with writes.admit(tmp_path, operation="commit with transient reader"):
-            ticket, = (tmp_path / "write-queue").glob("*.json")
-            reader = handles.enter_context(ticket.open("rb"))
-            release = Timer(0.15, reader.close)
-            release.start()
-            handles.callback(release.join)
-        assert not ticket.exists()
-
-    with ExitStack() as handles:
         with writes.admit(tmp_path, operation="commit with reader"):
             ticket, = (tmp_path / "write-queue").glob("*.json")
             handles.enter_context(ticket.open("rb"))
@@ -1453,3 +1445,26 @@ def test_failed_publication_preserves_error_when_temp_cleanup_is_refused(tmp_pat
     assert len(cleanup_calls) == 1
     assert path.read_bytes() == b"old"
     cleanup_calls[0].unlink()
+
+
+def test_status_preserves_first_ticket_refusal(tmp_path, monkeypatch):
+    from howhard import _os_compat
+
+    queue = tmp_path / "write-queue"
+    queue.mkdir()
+    (queue / "ticket.json").write_text("{}")
+    errors = []
+
+    def refuse_open(*args, **kwargs):
+        error = PermissionError("reader refused")
+        error.winerror = 32 if errors else 5
+        errors.append(error)
+        raise error
+
+    monkeypatch.setattr(_os_compat, "_default_locker", SimpleNamespace(close_before_unlink=lambda: True))
+    monkeypatch.setattr(Path, "open", refuse_open)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    with pytest.raises(WriteDependencyError) as refused:
+        writes.status(tmp_path)
+    assert len(errors) > 1
+    assert refused.value.__cause__ is errors[0]

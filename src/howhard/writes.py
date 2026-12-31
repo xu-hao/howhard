@@ -142,12 +142,17 @@ def _retry_win32_ticket_io(action, locker, *, wait=None):
     """Run ticket open/read, tolerating Windows transient delete-pending/sharing races."""
     if not locker.close_before_unlink():
         return action()
+    first_error = None
     for delay in (*_WIN32_DELETE_PENDING_RETRY_DELAYS, None):
         try:
             return action()
         except PermissionError as exc:
-            if not _is_win32_transient_access_error(exc) or delay is None:
+            if not _is_win32_transient_access_error(exc):
                 raise
+            if first_error is None:
+                first_error = exc
+            if delay is None:
+                raise first_error
             if wait is not None:
                 wait.check()
                 delay = min(delay, max(0, wait.deadline - time.monotonic()))
@@ -314,23 +319,37 @@ def admit(root, policy=None, *, operation="write"):
         if token is not None:
             _held.reset(token)
         if locker.close_before_unlink():
-            if handle is not None or ticket is not None:
-                with _cleanup_queue_lock(root / "write-queue.lock", locker) as (_, cleanup_interrupt):
-                    if ticket_locked and handle is not None:
-                        try:
-                            locker.unlock(handle)
-                        except OSError as exc:
-                            cleanup_error = cleanup_error or exc
-                    if handle is not None:
-                        try:
-                            handle.close()
-                        except OSError as exc:
-                            cleanup_error = cleanup_error or exc
-                    if ticket is not None:
-                        try:
-                            _os_compat.unlink_if_unlocked(ticket, is_win32=True)
-                        except OSError as exc:
-                            cleanup_error = cleanup_error or exc
+            try:
+                if handle is not None or ticket is not None:
+                    with _cleanup_queue_lock(root / "write-queue.lock", locker) as (_, cleanup_interrupt):
+                        if ticket_locked and handle is not None:
+                            try:
+                                locker.unlock(handle)
+                            except BaseException as exc:
+                                cleanup_error = cleanup_error or exc
+                        if handle is not None:
+                            try:
+                                handle.close()
+                            except BaseException as exc:
+                                cleanup_error = cleanup_error or exc
+                        if ticket is not None:
+                            try:
+                                _os_compat.unlink_if_unlocked(ticket, is_win32=True)
+                            except BaseException as exc:
+                                cleanup_error = cleanup_error or exc
+            except BaseException as exc:
+                cleanup_error = cleanup_error or exc
+            release_error = cleanup_error or cleanup_interrupt
+            if release_error is not None:
+                # Reporting a failed release must preserve the admission body's outcome.
+                try:
+                    detail = " ".join(str(release_error).splitlines())
+                    _os_compat.emit_line(
+                        f"howhard: ticket {wait.ticket} cleanup: {detail}; other writers may wait until process exit",
+                        sys.stderr,
+                    )
+                except BaseException:
+                    pass
         else:
             if ticket is not None:
                 try:
@@ -342,8 +361,5 @@ def admit(root, policy=None, *, operation="write"):
                     handle.close()
                 except OSError as exc:
                     cleanup_error = cleanup_error or exc
-        if not failed:
-            if cleanup_interrupt is not None:
-                raise cleanup_interrupt
-            if cleanup_error is not None:
+            if not failed and cleanup_error is not None:
                 raise WriteDependencyError(root, operation, str(cleanup_error), wait.ticket) from cleanup_error

@@ -92,7 +92,10 @@ class Config:
 
     @property
     def journal_path(self):
-        return self.journal_override or self.path(self.data["journal"])
+        setting = self.data["journal"]
+        if self.journal_override is not None and setting == str(self.journal_override):
+            return self.journal_override
+        return self.path(setting)
 
     def path(self, value):
         raw = text(value, "path")
