@@ -6,14 +6,14 @@ plugin support.
 
 ## Install the backend
 
-Install howhard 7.4.0 from the Git tag in the project where you want to use it.
+Install howhard 7.5.0 from the Git tag in the project where you want to use it.
 
 Linux / macOS (POSIX shell):
 
 ```sh
 python3 -m venv .venv-howhard
 . .venv-howhard/bin/activate
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.4.0"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.5.0"
 howhard --version
 ```
 
@@ -22,16 +22,17 @@ Windows (PowerShell):
 ```powershell
 py -3 -m venv .venv-howhard
 .\.venv-howhard\Scripts\Activate.ps1
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.4.0"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.5.0"
 howhard --version
 ```
 
 `py -3` runs the newest Python 3 that the launcher finds, and it must be 3.11 or later.
 `py --list` shows the installed versions; `py -3.12`, for example, picks one.
 
-On both platforms, `howhard --version` should print `howhard 7.4.0`. This is the first
-release with native Windows support. If you're upgrading, check the
-[release notes](changelog.md) for store compatibility.
+On both platforms, `howhard --version` should print `howhard 7.5.0`. Native Windows
+support began in 7.4.0. Before 7.5.0 writes to a shared store, upgrade every client
+that uses it; older clients cannot read the new shared-history layout. See the
+[release notes](changelog.md) for compatibility details.
 
 Keep this environment active and start your coding agent from the same shell so it
 can find `howhard`. If an existing GUI session cannot find it, configure the absolute

@@ -25,14 +25,14 @@ failure guarantee. Without a usable LLM forecast, routing stops explicitly.
 You need Python 3.11+, Git, a POSIX shell or Windows PowerShell (no WSL required), and a
 current Codex, Claude Code or Antigravity client with native plugin support.
 
-From your project directory, install the howhard 7.4.0 backend from the Git tag.
+From your project directory, install the howhard 7.5.0 backend from the Git tag.
 
 Linux / macOS (POSIX shell):
 
 ```sh
 python3 -m venv .venv-howhard
 . .venv-howhard/bin/activate
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.4.0"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.5.0"
 howhard --version
 ```
 
@@ -41,15 +41,15 @@ Windows (PowerShell):
 ```powershell
 py -3 -m venv .venv-howhard
 .\.venv-howhard\Scripts\Activate.ps1
-python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.4.0"
+python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@v7.5.0"
 howhard --version
 ```
 
 `py -3` runs the newest Python 3 that the launcher finds, and it must be 3.11 or later.
 `py --list` shows the installed versions; `py -3.12`, for example, picks one.
 
-On both platforms, `howhard --version` should print `howhard 7.4.0`. This is the first
-release with native Windows support.
+On both platforms, `howhard --version` should print `howhard 7.5.0`. Native Windows
+support began in 7.4.0.
 
 Keep the environment active and start your agent from the same shell so it can find
 `howhard`. An existing GUI session may need the absolute path to

@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 7.5.0 — 2026-12-31
 
+Upgrade all clients sharing a store to 7.5.0 before any of them writes with the
+new version. Older clients require the previous storage layout and cannot read
+new v9 requests or receipts stored with shared history. 7.5.0 reads existing
+receipts and complete v8 requests: a complete v8 request can finish from its
+original ID and retains its logical shape in subsequent stages. An incomplete
+request must be prepared again.
+
+- **Share frozen history across routing requests and decisions (#255).** Prepared
+  requests store verified references to the exact run order and memory versions they
+  read. They survive unrelated writes and `flush`, and report invalid references by ID.
+  Receipts share immutable memory data while preserving their JSON, IDs and outcome
+  workflow. Use `howhard cleanup-payloads --dry-run` to see reclaimed space and required
+  disk space before explicitly compacting existing copies.
 - **Index duplicate execution usage (#257).** Validate effective usage with owner
   indexes for segment source IDs and authoritative receipt keys, and sorted
   per-session span checks. Large histories avoid pairwise segment scans while
@@ -16,12 +29,12 @@ outcomes from PowerShell without WSL. Share a store only on a local filesystem o
 machine. If Windows denies Job Object assignment, a timeout stops only the direct child.
 A provider that stops reading a large input on Windows can delay the timeout.
 
-Upgrade clients sharing a store together. 7.4.0 reads existing receipts and complete
-v8 requests. Older clients require the previous storage layout and cannot read new
-v9 requests or receipts written with shared history. On Linux and macOS, both versions
-match the same task text against stored forecasts and compute the same project fingerprint
-from the same files. CRLF line endings in project files are left alone, exactly as in
-7.3.3, and Windows converts them to LF. When you upgrade, note the following:
+On Linux, 7.3.3 and 7.4.0 can read and write the same store concurrently without
+migration, and requests, receipts and inference caches remain compatible. On Linux and
+macOS, both versions match the same task text against stored forecasts and compute the
+same project fingerprint from the same files. CRLF line endings in project files are left
+alone, exactly as in 7.3.3; only Windows converts them to LF. When you upgrade or use both
+versions, note the following:
 
 - 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (6 to 10 seconds
   for 3,000 receipts when measured on Linux).
@@ -33,13 +46,6 @@ from the same files. CRLF line endings in project files are left alone, exactly 
   the right directory. Prepare a new request after upgrading it.
 - For a custom store, pass the same `--state-dir` to both versions, because 7.3.3 ignores
   the new `HOWHARD_STATE_DIR` variable.
-
-- **Share frozen history across routing requests and decisions (#255).** Prepared
-  requests store verified references to the exact run order and memory versions they
-  read. They survive unrelated writes and `flush`, and report invalid references by ID.
-  Receipts share immutable memory data while preserving their JSON, IDs and outcome
-  workflow. Use `howhard cleanup-payloads --dry-run` to see reclaimed space and required
-  disk space before explicitly compacting existing copies.
 
 - **Validate the installed routing and learning workflow on native Windows (#244).**
   Audit and harden repository scripts, runtime subprocess decoding, and tests for native
