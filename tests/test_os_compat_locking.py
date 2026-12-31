@@ -549,7 +549,8 @@ def test_win32_injected_writes_mandatory_locks_and_open_handle_cleanup(tmp_path,
         _os_compat.unlink_if_unlocked(store / "dummy.json", is_win32=True, sleep=lambda _: None)
 
 
-def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monkeypatch):
+@pytest.mark.parametrize("transient_code", [5, 32])
+def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monkeypatch, transient_code):
     from howhard import _os_compat
 
     sleeps = []
@@ -561,7 +562,7 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
         calls.append(len(calls))
         if len(calls) < 3:
             err = PermissionError(errno.EACCES, "busy")
-            err.winerror = _os_compat.ERROR_SHARING_VIOLATION
+            err.winerror = transient_code
             raise err
         self.rename(tmp_path / "removed.json")
 
@@ -582,9 +583,9 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
     # On Windows, after bounded retries it returns False without raising.
     win_sleeps = []
     assert _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=win_sleeps.append) is False
-    assert win_sleeps == list(_os_compat.UNLINK_RETRY_DELAYS)
+    assert win_sleeps == list(_os_compat.FILE_RETRY_DELAYS)
 
-    # Permanent ACL denial (ERROR_ACCESS_DENIED = 5) fails immediately without retrying or swallowing.
+    # The same denial on an unlocked ticket defers cleanup to a later writer.
     acl_calls = []
     acl_sleeps = []
 
@@ -595,11 +596,9 @@ def test_unlink_if_unlocked_tolerates_sharing_violation_on_win32(tmp_path, monke
         raise err
 
     monkeypatch.setattr(Path, "unlink", acl_denied)
-    with pytest.raises(PermissionError) as excinfo:
-        _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=acl_sleeps.append)
-    assert excinfo.value.winerror == _os_compat.ERROR_ACCESS_DENIED
-    assert len(acl_calls) == 1
-    assert acl_sleeps == []
+    assert not _os_compat.unlink_if_unlocked(ticket, is_win32=True, sleep=acl_sleeps.append)
+    assert len(acl_calls) == len(_os_compat.FILE_RETRY_DELAYS) + 1
+    assert acl_sleeps == list(_os_compat.FILE_RETRY_DELAYS)
 
 
 def test_reentrancy_extended_path_and_case_sensitive_directories(tmp_path, monkeypatch):
@@ -1361,3 +1360,65 @@ def test_multiprocess_rapid_fifo_handoff_with_concurrent_status(tmp_path):
     assert status_errors == []
     assert writes.status(store)["entries"] == []
     assert list((store / "write-queue").glob("*.json")) == []
+
+
+@pytest.mark.parametrize("code", [5, 32])
+def test_atomic_write_retries_transient_replace(tmp_path, monkeypatch, code):
+    from howhard import files
+
+    path = tmp_path / "state.json"
+    path.write_bytes(b"old")
+    real_replace = os.replace
+    attempts = []
+
+    def replace(source, target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            error = PermissionError("temporarily pinned")
+            error.winerror = code
+            raise error
+        return real_replace(source, target)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "replace", replace)
+    files.atomic_write(path, b"committed")
+    assert path.read_bytes() == b"committed"
+    assert len(attempts) == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows delete sharing")
+def test_open_windows_handles_during_publication_and_queue_cleanup(tmp_path):
+    from threading import Timer
+    from howhard.files import atomic_write
+
+    path = tmp_path / "published"
+    path.write_bytes(b"old")
+    with path.open("rb") as reader:
+        release = Timer(0.15, reader.close)
+        release.start()
+        try:
+            atomic_write(path, b"new")
+        finally:
+            release.join()
+    assert path.read_bytes() == b"new"
+    with path.open("rb"), pytest.raises(PermissionError) as refused:
+        atomic_write(path, b"refused")
+    assert refused.value.winerror in (5, 32)
+    assert path.read_bytes() == b"new"
+
+    with ExitStack() as handles:
+        with writes.admit(tmp_path, operation="commit with transient reader"):
+            ticket, = (tmp_path / "write-queue").glob("*.json")
+            reader = handles.enter_context(ticket.open("rb"))
+            release = Timer(0.15, reader.close)
+            release.start()
+            handles.callback(release.join)
+        assert not ticket.exists()
+
+    with ExitStack() as handles:
+        with writes.admit(tmp_path, operation="commit with reader"):
+            ticket, = (tmp_path / "write-queue").glob("*.json")
+            handles.enter_context(ticket.open("rb"))
+        assert ticket.exists()
+    with writes.admit(tmp_path, operation="reap dead ticket"):
+        assert not ticket.exists()

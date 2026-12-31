@@ -32,7 +32,7 @@ ERROR_LOCK_VIOLATION = 33
 ERROR_NOT_LOCKED = 158
 
 INVALID_HANDLES = (None, 0, -1, 0xFFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF)
-UNLINK_RETRY_DELAYS = (0.001, 0.002, 0.005, 0.010, 0.020)
+FILE_RETRY_DELAYS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.23, 0.23, 0.23)
 
 
 class _Overlapped(ctypes.Structure):
@@ -215,34 +215,36 @@ def get_locker():
     return _default_locker
 
 
-def is_sharing_violation(exc):
-    return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) == ERROR_SHARING_VIOLATION
-
-
-def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=UNLINK_RETRY_DELAYS):
-    """Unlink a queue ticket path, tolerating open-handle sharing violations on Windows.
-
-    Only ERROR_SHARING_VIOLATION (32) is retried or deferred. ERROR_ACCESS_DENIED (5)
-    is re-raised immediately because Win32 os.unlink collapses permanent ACL denial
-    and transient delete-pending states into the same error code.
-    """
-    win32 = (sys.platform == "win32") if is_win32 is None else is_win32
-    path = Path(path)
-    if not win32:
-        path.unlink(missing_ok=True)
-        return True
-    wait_fn = time.sleep if sleep is None else sleep
+def retry_file_operation(action, *, is_win32=None, sleep=None, retry_delays=FILE_RETRY_DELAYS):
+    """Retry Windows access and sharing refusals, preserving the first refusal on exhaustion."""
+    if not is_win32_platform(is_win32):
+        return action()
+    pause = time.sleep if sleep is None else sleep
+    first_error = None
     for delay in (*retry_delays, None):
         try:
-            path.unlink(missing_ok=True)
-            return True
+            return action()
         except PermissionError as exc:
-            if not is_sharing_violation(exc):
+            if getattr(exc, "winerror", None) not in (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION):
                 raise
+            if first_error is None:
+                first_error = exc
             if delay is None:
-                return False
-            wait_fn(delay)
-    return False
+                raise first_error
+            pause(delay)
+
+
+def unlink_if_unlocked(path, *, is_win32=None, sleep=None, retry_delays=FILE_RETRY_DELAYS):
+    """Defer a pinned, unlocked queue ticket to a later reaper."""
+    path = Path(path)
+    try:
+        retry_file_operation(lambda: path.unlink(missing_ok=True), is_win32=is_win32,
+                             sleep=sleep, retry_delays=retry_delays)
+    except PermissionError as exc:
+        if is_win32_platform(is_win32) and getattr(exc, "winerror", None) in (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION):
+            return False
+        raise
+    return True
 
 
 # --- Path normalization, environment expansion, and console output (#243) ---

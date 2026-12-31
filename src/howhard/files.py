@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import tempfile
 
+from ._os_compat import retry_file_operation
+
 
 def atomic_write(path, data):
     path = Path(path)
@@ -15,9 +17,9 @@ def atomic_write(path, data):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(name, path)
+        retry_file_operation(lambda: os.replace(name, path))
     finally:
         if name and os.path.exists(name):
-            os.unlink(name)
+            retry_file_operation(lambda: os.unlink(name))
 
 
