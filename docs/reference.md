@@ -1312,6 +1312,13 @@ use `included_agents: ["EXACT_AGENT_ID"]` under the manifest's verified `session
 the canonical `PARENT_SESSION:agent:AGENT_ID` claim matches the sidechain import and
 prevents duplicate attachment in either order. Agent IDs are never guessed from flat
 session aliases. Both arrays require distinct IDs and inclusive scope when nonempty.
+`accounting.duplicates()` checks effective execution owners through indexes of source
+IDs and authoritative receipt keys, then groups claims by session and sorts spans for
+overlap detection. Corrections with the same original execution ID may replace that
+execution's claims; conflicting claims from another execution still fail in the same
+owner, bill, source, then span order. See the
+[duplicate execution usage index](usage-duplicate-index.md) for the ordering and
+complexity derivation.
 Claude SDK cumulative results require a same-session pre-invocation `modelUsage` baseline
 (an empty map explicitly means a fresh session), result UUID and declared child identities.
 Missing SDK baseline is unavailable; counter resets (including per-bucket TTL decreases or
