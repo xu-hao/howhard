@@ -30,13 +30,13 @@ def user_state_root(*, is_win32=None, environ=None, home=None):
         lookup = {str(k).upper(): str(v) for k, v in env.items()}
         local = lookup.get("LOCALAPPDATA", "").strip()
         if local:
-            base = _os_compat.resolve_path(local, is_win32=True, environ=env, expand_user=True)
+            base = _os_compat.resolve_path(local, is_win32=True, environ=env)
         else:
             profile = lookup.get("USERPROFILE", "").strip()
             home_dir = (
-                _os_compat.resolve_path(profile, is_win32=True, environ=env, expand_user=True)
+                _os_compat.resolve_path(profile, is_win32=True, environ=env)
                 if profile
-                else _os_compat.resolve_path(home or Path.home(), is_win32=True, environ=env, expand_user=True)
+                else _os_compat.resolve_path(home or Path.home(), is_win32=True, environ=env)
             )
             base = home_dir / "AppData" / "Local"
         return _os_compat.resolve_path(base / "howhard", is_win32=True, environ=env)
@@ -62,14 +62,14 @@ def scratch_roots(*, is_win32=None, environ=None, home=None):
     local = lookup.get("LOCALAPPDATA", "").strip()
     if local:
         try:
-            candidates.append(str(_os_compat.expand_path(local, is_win32=True, environ=env) / "Temp"))
+            candidates.append(str(_os_compat.expand_path(local, is_win32=True, environ=env, expand_vars=False, expand_user=False) / "Temp"))
         except HowHardError:
             pass
     profile = lookup.get("USERPROFILE", "").strip()
     if profile:
         try:
             candidates.append(
-                str(_os_compat.expand_path(profile, is_win32=True, environ=env) / "AppData" / "Local" / "Temp")
+                str(_os_compat.expand_path(profile, is_win32=True, environ=env, expand_vars=False, expand_user=False) / "AppData" / "Local" / "Temp")
             )
         except HowHardError:
             pass
@@ -79,11 +79,11 @@ def scratch_roots(*, is_win32=None, environ=None, home=None):
     for raw in candidates:
         variants = []
         try:
-            variants.append(_os_compat.expand_path(raw, is_win32=True, environ=env))
+            variants.append(_os_compat.expand_path(raw, is_win32=True, environ=env, expand_vars=False, expand_user=False))
         except HowHardError:
             continue
         try:
-            variants.append(_os_compat.resolve_path(raw, is_win32=True, environ=env, expand_user=True))
+            variants.append(_os_compat.resolve_path(raw, is_win32=True, environ=env))
         except (OSError, HowHardError):
             pass
         for item in variants:
@@ -145,11 +145,11 @@ def read_identity(path):
     return value["id"]
 
 
-def roots(project, *, explicit=False, state_directory=None, is_win32=None, environ=None):
+def roots(project, *, explicit=False, state_directory=None, is_win32=None, environ=None, expand_state_vars=True):
     win32 = _os_compat.is_win32_platform(is_win32)
     if state_directory is None and not explicit:
         state_directory = env_state_directory(environ)
-    project = _os_compat.resolve_path(project, is_win32=win32, environ=environ, expand_user=win32)
+    project = _os_compat.resolve_path(project, is_win32=win32, environ=environ)
     common = git_path(project, "--git-common-dir", is_win32=win32)
     if not explicit:
         checkout = git_path(project, "--show-toplevel", is_win32=win32)
@@ -157,7 +157,7 @@ def roots(project, *, explicit=False, state_directory=None, is_win32=None, envir
             project = checkout
     identity_path = common / "howhard-project.json" if common else project / ".howhard/project.json"
     if state_directory is not None:
-        store = _os_compat.resolve_path(state_directory, is_win32=win32, environ=environ, expand_user=True)
+        store = _os_compat.resolve_path(state_directory, is_win32=win32, environ=environ, expand_user=True, expand_vars=expand_state_vars)
     elif explicit:
         store = project / ".howhard"
     else:

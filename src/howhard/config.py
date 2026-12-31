@@ -116,7 +116,7 @@ class Config:
 
 def load_config(path=None, *, directory=None, state_directory=None):
     win32 = _os_compat.is_win32_platform()
-    base = _os_compat.resolve_path(directory or Path.cwd(), is_win32=win32, expand_user=win32 and directory is not None)
+    base = _os_compat.resolve_path(directory or Path.cwd(), is_win32=win32)
     if path is None and (base / "howhard.toml").is_file():
         path = base / "howhard.toml"
     default = parse_toml(packaged("default_config.toml"), "default config")
@@ -205,7 +205,7 @@ def load_config(path=None, *, directory=None, state_directory=None):
             text(name, "inventory name", label=True)
             data["inventories"][name] = preflight(config, candidates)
     from .state import env_state_directory, roots
-    project = _os_compat.resolve_path(directory, is_win32=win32, expand_user=win32) if directory is not None else base
+    project = _os_compat.resolve_path(directory, is_win32=win32) if directory is not None else base
     env_store = env_state_directory() if state_directory is None else None
     # Explicit configuration owns its relative data paths and supplemental store unless overridden.
     selected_state = (
@@ -217,6 +217,9 @@ def load_config(path=None, *, directory=None, state_directory=None):
         if path is not None
         else None
     )
-    config.project_root, config.state_root, config.identity_path, config.project_identity = roots(project, explicit=path is not None, state_directory=selected_state)
+    config.project_root, config.state_root, config.identity_path, config.project_identity = roots(
+        project, explicit=path is not None, state_directory=selected_state,
+        expand_state_vars=state_directory is not None or env_store is not None,
+    )
     config.validate_paths()
     return config

@@ -81,7 +81,8 @@ class Engine:
         if isinstance(config, Config) and (directory is not None or state_directory is not None):
             from .state import roots
             project, store, identity_path, identity = roots(directory or config.project_root, explicit=config.explicit,
-                                              state_directory=state_directory or config.state_root)
+                                              state_directory=state_directory or config.state_root,
+                                              expand_state_vars=state_directory is not None)
             self.config.project_root, self.config.state_root, self.config.identity_path, self.config.project_identity = project, store, identity_path, identity
         if journal_path is not None:
             self.config.data["journal"] = str(

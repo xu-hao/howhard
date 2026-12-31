@@ -825,3 +825,21 @@ def test_posix_legacy_snapshot(tmp_path):
                                       snapshot["revision"], stamps, []])
     result = semantic.tool(engine, {"tool": "project.read", "path": path.name}, project_snapshot=snapshot)
     assert result["text"] == "hello\n"
+
+
+def test_win32_literal_read(tmp_path, monkeypatch):
+    from howhard import semantic
+
+    monkeypatch.setenv("USERNAME", "alice")
+    project = tmp_path / "%USERNAME%"
+    project.mkdir()
+    (project / "howhard.toml").write_text('project = "local"', encoding="utf-8")
+    for name in ("%USERNAME%.md", "alice.md"):
+        (project / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "win32")
+    engine = Engine(directory=project)
+    assert engine.config.project_root == project
+    assert engine.config.state_root == project / ".howhard"
+    snapshot = capture_project(engine.config)
+    result = semantic.tool(engine, {"tool": "project.read", "path": "%USERNAME%.md"}, project_snapshot=snapshot)
+    assert result["text"] == "%USERNAME%.md"

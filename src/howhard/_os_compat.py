@@ -303,12 +303,14 @@ def _is_simulated_win32_abs(raw_text):
     ) or raw_text.startswith("\\\\") or raw_text.startswith("//")
 
 
-def expand_path(value, *, is_win32=None, environ=None, expand_user=True):
+def expand_path(value, *, is_win32=None, environ=None, expand_user=True, expand_vars=True):
     win32 = is_win32_platform(is_win32)
     if not win32:
         return Path(value).expanduser() if expand_user else Path(value)
     env = os.environ if environ is None else environ
-    raw = expand_win32_vars(os.fspath(value), environ=env, reject_empty=True)
+    raw = os.fspath(value)
+    if expand_vars:
+        raw = expand_win32_vars(raw, environ=env, reject_empty=True)
     raw = strip_win32_extended_prefix(raw, is_win32=True)
     if expand_user and (raw == "~" or raw.startswith("~/") or raw.startswith("~\\")):
         lookup = {str(k).upper(): str(v) for k, v in env.items()}
@@ -334,12 +336,12 @@ def join_config_path(base, value, *, is_win32=None, environ=None, state_root=Non
     return Path(base) / relative
 
 
-def resolve_path(value, *, is_win32=None, environ=None, expand_user=False):
+def resolve_path(value, *, is_win32=None, environ=None, expand_user=False, expand_vars=False):
     win32 = is_win32_platform(is_win32)
     if not win32:
         path = Path(value).expanduser() if expand_user else Path(value)
         return path.resolve()
-    expanded = expand_path(value, is_win32=True, environ=environ, expand_user=expand_user)
+    expanded = expand_path(value, is_win32=True, environ=environ, expand_user=expand_user, expand_vars=expand_vars)
     expanded_str = os.fspath(expanded)
     if os.name != "nt" and _is_simulated_win32_abs(expanded_str):
         cleaned = normalize_win32_drive(ntpath.normpath(expanded_str), is_win32=True).replace("\\", "/")

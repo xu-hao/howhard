@@ -1475,6 +1475,8 @@ on POSIX; `state.scratch_roots()` returns the active Windows temporary roots and
 `(/var/tmp, /tmp)` on POSIX; existing per-directory case-sensitive NTFS paths are
 distinguished via `os.path.samefile`, while non-existent Windows paths compare
 case-insensitively); POSIX paths preserve literal `%` characters unchanged.
+Windows expands environment placeholders in configured paths and state-directory overrides.
+Project roots, discovered file names and `project.read` paths are literal.
 Fresh zero-config Git worktrees share `howhard` below the repository's
 common Git directory, with current context from the current checkout. Checkout-local
 `.howhard` directories do not override this shared default and are left untouched.
