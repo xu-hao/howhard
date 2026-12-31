@@ -14,8 +14,8 @@ same project fingerprint from the same files. CRLF line endings in project files
 alone, exactly as in 7.3.3; only Windows converts them to LF. When you upgrade or use both
 versions, note the following:
 
-- 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (about 8 seconds
-  for 3,000 receipts in an earlier measurement).
+- 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (about 6 seconds
+  for 3,000 receipts when measured on Linux).
 - On all platforms, a leading UTF-8 byte order mark is now dropped from configuration
   files, `--text-file` inputs and the `--body-file` of `memory add`, `edit` and `merge`.
   7.3.3 refused such a configuration file and kept the mark in the other two. Only Windows
