@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 
@@ -396,17 +398,51 @@ def test_isolated_cli_synthetic_e2e_import_route_record_and_learn(tmp_path):
     assert stats["runs"] == 1 and stats["outcomes"]["clean"] == 1
 
 
-def test_windows_docs_do_not_pin_pre_windows_v733_tag():
-    """Documented Windows PowerShell install recipes must not pin v7.3.3 (which imports fcntl)."""
-    for rel in ("README.md", "docs/quickstart.md"):
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        assert "```powershell" in text, f"{rel} is missing a PowerShell install block"
-        blocks = [chunk.split("```", 1)[0] for chunk in text.split("```powershell")[1:]]
-        install_blocks = [b for b in blocks if "pip install" in b]
-        assert install_blocks, f"{rel} PowerShell block has no pip install command"
-        for block in install_blocks:
-            assert "@v7.3.3" not in block, f"{rel} Windows PowerShell block still pins pre-Windows @v7.3.3"
-            assert "xu-hao/howhard.git@main" in block
+def _installs_windows_capable_howhard(line):
+    """True when the pip command installs howhard, and only howhard, from a tag that runs on Windows."""
+    words = shlex.split(line)
+    requirements = words[words.index("install") + 1:] if "install" in words else []
+    tag = len(requirements) == 1 and re.fullmatch(
+        r"howhard @ git\+https://github\.com/xu-hao/howhard\.git@v([0-9]+)\.([0-9]+)\.([0-9]+)", requirements[0])
+    return bool(tag) and tuple(map(int, tag.groups())) >= (7, 4, 0)
+
+
+_TAGGED = "howhard @ git+https://github.com/xu-hao/howhard.git@v"
+
+
+@pytest.mark.parametrize("line", [
+    f'python -m pip install "{_TAGGED}7.4.0"',
+    f'python -m pip install "{_TAGGED}7.4.1"',
+    f'python -m pip install "{_TAGGED}7.10.0"',
+    f'python -m pip install "{_TAGGED}8.0.0"',
+])
+def test_windows_install_check_accepts_later_releases(line):
+    assert _installs_windows_capable_howhard(line)
+
+
+@pytest.mark.parametrize("line", [
+    'python -m pip install "howhard==7.3.3" --find-links "https://github.com/xu-hao/howhard.git@v7.4.0"',
+    f'python -m pip install "howhard==7.3.3" "{_TAGGED}7.4.0"',
+    f'python -m pip install "{_TAGGED}7.3.3"',
+    f'python -m pip install "{_TAGGED}7.4.0rc1"',
+    'python -m pip install "howhard @ git+https://github.com/xu-hao/howhard.git@main"',
+    'python -m pip install howhard',
+    f'python -m pip install other --find-links "{_TAGGED}7.4.0"',
+])
+def test_windows_install_check_rejects_other_requirements(line):
+    assert not _installs_windows_capable_howhard(line)
+
+
+@pytest.mark.parametrize("rel", ["README.md", "docs/quickstart.md"])
+def test_windows_docs_install_tag_with_windows_support(rel):
+    """7.4.0 is the first release that runs on native Windows."""
+    text = (ROOT / rel).read_text(encoding="utf-8")
+    blocks = re.findall(r"^```powershell\n(.*?)^```", text, re.MULTILINE | re.DOTALL)
+    commands = [line.split("#", 1)[0] for block in blocks for line in block.splitlines()]
+    installs = [line for line in commands if "pip install" in line]
+    assert installs, f"{rel} has no PowerShell pip install command"
+    for line in installs:
+        assert _installs_windows_capable_howhard(line), f"{rel} must install howhard 7.4.0 or later from its tag: {line}"
 
 
 def test_verify_wheel_rejects_drive_qualified_duplicates_and_case_collisions(tmp_path):

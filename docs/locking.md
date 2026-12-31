@@ -76,7 +76,8 @@ release if the guard stays contended or is interrupted).
 Holding `write-queue.lock` across `unlock`, `close`, and `unlink` prevents waiting
 `admit()` peers from probing or reaping a departing writer's unlocked ticket concurrently
 and colliding on Windows NTFS `STATUS_DELETE_PENDING` (`ERROR_ACCESS_DENIED`, `5`).
-Windows readers can keep a state file open while a writer publishes a replacement. On access denied (5) or sharing violation (32), the writer retries
+Windows readers can keep a state file open while a writer publishes a replacement. On
+access denied (5) or sharing violation (32), the writer retries
 after 10, 20, 40, 80, 160, 230, 230 and 230 ms. This limits unnecessary write failures
 at a cost of at most one second of requested sleep per operation. OS calls and scheduling
 can add wall time. A handle released after 100 ms allows the fifth attempt at 150 ms
@@ -92,7 +93,7 @@ Ticket removal under the queue guard uses delays of 1, 2, 5, 10 and 20 ms for Wi
 errors 5 and 32. Other writers can wait for the guard during those 38 ms of sleeps.
 If the unlocked ticket remains pinned, a later writer attempts to reap it once without
 sleeping. After a successful Windows `file_lock` body, closing the handle releases
-the lock even if explicit unlock raised `OSError`. If a lock release raises
+the lock even if explicit unlock raised `OSError`. If the lock release in `file_lock` raises
 `KeyboardInterrupt` or `SystemExit` while handling a body error, the interrupt
 reaches the caller with the body error as its `__context__`.
 

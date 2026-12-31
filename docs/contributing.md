@@ -19,10 +19,13 @@ On native Windows (PowerShell):
 ```powershell
 git worktree add -b issue-N-description ..\howhard-issue-N main
 cd ..\howhard-issue-N
-py -3.11 -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[test,docs]"
 .\.venv\Scripts\python.exe -m pytest -q -rs
 ```
+
+`py -3` runs the newest Python 3 that the launcher finds, and it must be 3.11 or later.
+`py --list` shows the installed versions; `py -3.12`, for example, picks one.
 
 Use the local AGCoord installation for checks and declare resources. `.agcoord/overflow.json`
 and `.agcoord/Dockerfile` declare the Python 3.12 toolchain image (with pre-warmed

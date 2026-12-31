@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 7.4.0 — 2026-12-31
+
+This is the first release with native Windows support. You can route tasks and record
+outcomes from PowerShell without WSL. Share a store only on a local filesystem on one
+machine. If Windows denies Job Object assignment, a timeout stops only the direct child.
+A provider that stops reading a large input on Windows can delay the timeout.
+
+On Linux, 7.3.3 and 7.4.0 can read and write the same store concurrently without
+migration, and requests, receipts and inference caches remain compatible. On Linux and
+macOS, both versions match the same task text against stored forecasts and compute the
+same project fingerprint from the same files. CRLF line endings in project files are left
+alone, exactly as in 7.3.3; only Windows converts them to LF. When you upgrade or use both
+versions, note the following:
+
+- 7.3.3 and 7.4.0 each rebuild the receipt facts after the other one ran (6 to 10 seconds
+  for 3,000 receipts when measured on Linux).
+- On all platforms, a leading UTF-8 byte order mark is now dropped from configuration
+  files, `--text-file` inputs and the `--body-file` of `memory add`, `edit` and `merge`.
+  7.3.3 refused such a configuration file and kept the mark in the other two. Only Windows
+  drops it from `.howhard-description`.
+- On Linux and macOS, a checkout whose directory name ends in whitespace is now read from
+  the right directory. Prepare a new request after upgrading it.
+- For a custom store, pass the same `--state-dir` to both versions, because 7.3.3 ignores
+  the new `HOWHARD_STATE_DIR` variable.
 
 - **Validate the installed routing and learning workflow on native Windows (#244).**
   Audit and harden repository scripts, runtime subprocess decoding, and tests for native
@@ -26,11 +49,11 @@
   inside the disposable project and rejects dangling aliases after removal; `src/howhard/writes.py`
   serializes Windows ticket teardown (`unlock` -> `close` -> `unlink`) under a bounded
   `write-queue.lock` guard and tolerates transient Windows `STATUS_DELETE_PENDING`
-  races in `_live()` and `status()` while preserving fail-fast ACL error reporting;
-  `src/howhard/llm.py` uses binary UTF-8
-  pipes in `run_json` so non-UTF-8 locales and invalid byte sequences fail cleanly as
-  `LLMError`; `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in
-  place of top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
+  races in `_live()` and `status()` while still reporting persistent permission errors;
+  `src/howhard/llm.py` uses binary pipes in `run_json`, so it decodes UTF-8 responses
+  independently of the locale and reports invalid UTF-8 as `LLMError`;
+  `tests/test_evidence_similarity.py` uses `howhard._os_compat.get_locker()` in place of
+  top-level `fcntl`; and remaining tests use explicit UTF-8 I/O, Windows directory
   junctions, and honest POSIX-only guards. Expand `.github/workflows/test.yml` to run the
   full applicable test suite, real native locking/process-tree/path tests, build + clean
   installed wheel E2E CLI smoke, static plugin validation, and Sphinx `-W` on
@@ -81,14 +104,19 @@
   `fcntl.flock`; Windows uses `ctypes.WinDLL("kernel32", use_last_error=True)` with
   `LockFileEx`/`UnlockFileEx` on a non-overlapping sentinel byte (`0x7FFFFFFF`, length `1`)
   so live ticket metadata remains readable under mandatory byte-range locking, closes ticket
-  handles before unlinking with bounded retry on `ERROR_SHARING_VIOLATION` (`32`, failing
-  fast on `ERROR_ACCESS_DENIED` `5`), identifies stores for reentrancy by `(st_dev, st_ino)`
-  with Win32 extended-length prefix normalization, preserves active exceptions across cleanup
-  (wrapping clean-exit cleanup errors in `WriteDependencyError`), and preserves FIFO admission,
-  bounded waiting, cancellation, reentrancy, and crash release. Add a focused
-  `windows-latest` locking job to `.github/workflows/test.yml` and document the design and
-  limits in `docs/locking.md`. Full native Windows support for subprocess teardown and path
-  normalization remains tracked separately under epic #240.
+  handles before unlinking, identifies stores for reentrancy by `(st_dev, st_ino)` with
+  Win32 extended-length prefix normalization, and preserves FIFO admission, bounded waiting,
+  cancellation, reentrancy, and crash release. Ticket removal retries `ERROR_ACCESS_DENIED`
+  (`5`) and `ERROR_SHARING_VIOLATION` (`32`) for up to 38 ms and then leaves the unlocked
+  ticket for a later writer to remove. After a successful write on Windows, an ordinary
+  cleanup error does not fail the call. Closing the handle releases a lock that could not
+  be unlocked, a refused ticket removal is left to a later writer, and other ticket cleanup
+  errors are reported on standard error. An interrupt during cleanup still reaches the
+  caller, and the write stays stored. A failed write raises its own error. On Linux and
+  macOS, a cleanup error after a successful write still raises `WriteDependencyError`,
+  although the write is already stored. Run locking tests on `windows-latest` in
+  `.github/workflows/test.yml` and document the design and limits in `docs/locking.md`.
+- Bump the package, native plugin manifests, and quickstart installation pointers to `7.4.0` (#249).
 
 ## 7.3.3 — 2026-12-23
 

@@ -38,8 +38,8 @@ def _git(directory, *args):
     [
         # POSIX /var/tmp and /tmp must remain unchanged.
         (
-            "You are the assigned leaf worker for issue #243: Repair rollback boundary "
-            "after commit 86ec46a1a75f963b in /var/tmp/howhard-243-wt/scratch.json",
+            "You are the assigned leaf worker for issue #123: Repair rollback boundary "
+            "after commit 0123456789abcdef in /var/tmp/example-123-wt/scratch.json",
             "Repair rollback boundary after commit in",
         ),
         (
