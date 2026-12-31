@@ -63,12 +63,12 @@ def write_json(path, value):
     return str(path)
 
 
-def observe(run, run_id, *, task="other", note="", amends=None):
+def observe(run, run_id, *, task="other", task_text="Synthetic rollback", note="", amends=None):
     args = ["observe", task, "claude-opus-5-5", "high", "clean", "--id", run_id, "--note", note]
     if amends is not None:
         args += ["--amends", amends]
     else:
-        args += ["--native", "--text", "Synthetic rollback"]
+        args += ["--native", "--text", task_text]
     return run(*args)
 
 
@@ -207,7 +207,7 @@ def test_cleanup_preserves_live_requests_receipts_and_exact_byte_variants(tmp_pa
     run, prepare, step = scenario
     rng = random.Random(255)
     for n in range(4):
-        observe(run, f"synthetic-{n}", note=rng.randbytes(2048).hex())
+        observe(run, f"synthetic-{n}", task_text="Unrelated fixture task", note=rng.randbytes(2048).hex())
     memory = run("memory", "add", "--title", "Unrelated", "--body", "A preserved lesson")
     pending = prepare()
     engine = Engine(directory=tmp_path, retrieval=RelevantOnly())
@@ -308,7 +308,7 @@ def test_interrupted_cleanup_rolls_back_the_packing_transaction(tmp_path, scenar
     from howhard.storage import locked
 
     run, prepare, _ = scenario
-    observe(run, "synthetic", note=random.Random(255).randbytes(4096).hex())
+    observe(run, "synthetic", task_text="Unrelated fixture task", note=random.Random(255).randbytes(4096).hex())
     pending = prepare()
     engine = Engine(directory=tmp_path, retrieval=RelevantOnly())
     legacy_id, raw = put_legacy(engine, pending["request_id"])

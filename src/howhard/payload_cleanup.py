@@ -29,6 +29,8 @@ def _scan(db, *, apply=False):
 
     def compact(table, row_id, kind, identifier, variant=None):
         blob, = db.execute(f"SELECT payload FROM {table} WHERE rowid = ?", (row_id,)).fetchone()
+        if not isinstance(blob, bytes):
+            raise HowHardError(f"{kind}: expected a binary payload for {identifier}")
         if blob.startswith(payload_archive.MARKER):
             return
         try:

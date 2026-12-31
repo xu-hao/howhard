@@ -81,6 +81,8 @@ def read_entry(db, key, kind, ref, decompressor):
 def decode(db, blob):
     """Recover the original JSON bytes from a plain or physically packed payload."""
     decompressor = zstd.ZstdDecompressor()
+    if not isinstance(blob, bytes):
+        raise HowHardError("payload store: expected a binary payload")
     if not blob.startswith(MARKER):
         return decompressor.decompress(blob)
     try:
